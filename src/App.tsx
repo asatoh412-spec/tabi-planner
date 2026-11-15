@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import AreaPicker from './components/AreaPicker'
 import ConditionsForm, { type StartRequest } from './components/ConditionsForm'
 import Generating from './components/Generating'
@@ -6,11 +6,12 @@ import Settings from './components/Settings'
 import TripView from './components/TripView'
 import { deleteTrip, listAreas, listTrips, purgeExpiredGoogleCoords } from './db'
 import TripCard from './components/TripCard'
+const Records = lazy(() => import('./components/Records'))
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
 import type { Conditions, MapArea, Trip } from './types'
 
 type View =
-  | { k: 'trips' } | { k: 'area'; fromForm?: boolean } | { k: 'settings' }
+  | { k: 'trips' } | { k: 'area'; fromForm?: boolean } | { k: 'settings' } | { k: 'records' }
   | { k: 'new'; initial?: { name: string; conditions: Conditions; withEvents?: boolean } }
   | { k: 'gen'; req: StartRequest } | { k: 'trip'; id: string }
 
@@ -72,9 +73,10 @@ export default function App() {
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}
         {view.k === 'settings' && <Settings />}
+        {view.k === 'records' && <Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records /></Suspense>}
       </main>
       <nav className="tabs no-print">
-        {([['trips', '旅行'], ['settings', '設定']] as const).map(([k, l]) =>
+        {([['trips', '旅行'], ['records', '記録'], ['settings', '設定']] as const).map(([k, l]) =>
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => setView({ k } as View)}>{l}</button>)}
       </nav>
     </div>

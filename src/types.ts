@@ -208,3 +208,53 @@ export function normalizeConditions(c: Conditions): Conditions {
   const areaIds = c.areaIds ?? (c.areaId ? [c.areaId] : [])
   return { ...emptyConditions(), ...c, areaIds, home: c.home ?? null }
 }
+
+// ---------- 旅の記録 ----------
+
+/** 都道府県の関わりの深さ（経県値。「住んだ」は使わない） 0 未踏・1 通過した・2 降り立った・3 歩いた・4 泊まった */
+export type PrefLevel = 0 | 1 | 2 | 3 | 4
+
+/** 名所チェックリストの1件（アプリに同梱。出典付き） */
+export interface ListSpot { id: string; name: string; city: string; cat: string; src: string }
+export interface PrefSpots { code: number; name: string; sources: string[]; spots: ListSpot[] }
+
+/** 名所ごとの記録。同梱の名所は id が `県コード:名前`、自分で足した名所は custom を持つ */
+export interface SpotRecord {
+  id: string
+  pref: number
+  visited: boolean
+  date?: string
+  memo?: string
+  /** 自分で足した名所 */
+  custom?: { name: string; city?: string; cat?: string }
+  /** リストから外した（制覇率の分母から除く） */
+  hidden?: boolean
+  /** どの旅行の記録から付いたか */
+  fromTrip?: string
+}
+
+/** 都道府県ごとの記録。level は手で選んだ値（旅行や名所の記録から自動で上がる分とは別に持つ） */
+export interface PrefRecord { code: number; level?: PrefLevel; memo?: string }
+
+/** 旅行のあとの記録。Googleの場所は場所IDだけを持ち、名前は表示のたびに取得する */
+export interface TripLogItem {
+  placeId: string
+  kind: StopKind
+  day: number
+  visited: boolean
+  memo?: string
+  /** 国土地理院の住所変換で求めた都道府県コード */
+  pref?: number
+}
+export interface TripLog {
+  tripId: string
+  tripName: string
+  start: string
+  end: string
+  items: TripLogItem[]
+  /** 旅行全体のメモ */
+  memo?: string
+  /** 通過しただけの県・降り立った県など、手で足した県と段階 */
+  extraPrefs?: { code: number; level: PrefLevel }[]
+  savedAt: string
+}

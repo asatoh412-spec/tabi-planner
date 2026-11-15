@@ -1,19 +1,30 @@
 import { openDB, type DBSchema } from 'idb'
-import type { MapArea, Preset, Settings, Trip } from './types'
+import type { MapArea, PrefRecord, Preset, Settings, SpotRecord, Trip, TripLog } from './types'
 
 interface TabiDB extends DBSchema {
   settings: { key: string; value: Settings }
   trips: { key: string; value: Trip }
   presets: { key: string; value: Preset }
   areas: { key: string; value: MapArea }
+  spotRecs: { key: string; value: SpotRecord }
+  prefRecs: { key: number; value: PrefRecord }
+  tripLogs: { key: string; value: TripLog }
 }
 
-const dbp = openDB<TabiDB>('tabi', 1, {
-  upgrade(db) {
-    db.createObjectStore('settings')
-    db.createObjectStore('trips', { keyPath: 'id' })
-    db.createObjectStore('presets', { keyPath: 'id' })
-    db.createObjectStore('areas', { keyPath: 'id' })
+const dbp = openDB<TabiDB>('tabi', 2, {
+  upgrade(db, oldVersion) {
+    if (oldVersion < 1) {
+      db.createObjectStore('settings')
+      db.createObjectStore('trips', { keyPath: 'id' })
+      db.createObjectStore('presets', { keyPath: 'id' })
+      db.createObjectStore('areas', { keyPath: 'id' })
+    }
+    // 版2：旅の記録（名所のチェック・県の記録・旅行のあとの記録）
+    if (oldVersion < 2) {
+      db.createObjectStore('spotRecs', { keyPath: 'id' })
+      db.createObjectStore('prefRecs', { keyPath: 'code' })
+      db.createObjectStore('tripLogs', { keyPath: 'tripId' })
+    }
   },
 })
 
@@ -52,12 +63,38 @@ export async function purgeExpiredGoogleCoords() {
       if (s.googleCoord && Date.parse(s.googleCoord.fetchedAt) < limit) { delete s.googleCoord; changed = true }
     }
     for (const p of t.plans) for (const d of p.days) {
+      if (d.lodging?.googleCoord && Date.parse(d.lodging.googleCoord.fetchedAt) < limit) { delete d.lodging.googleCoord; changed = true }
+    }
+    for (const p of t.plans) for (const d of p.days) {
       if (d.startPoint.fetchedAt && Date.parse(d.startPoint.fetchedAt) < limit) { d.startPoint = { label: d.startPoint.label, lat: NaN, lng: NaN }; changed = true }
     }
     const o = t.conditions.origin
     if (o?.source === 'google' && o.fetchedAt && Date.parse(o.fetchedAt) < limit) { t.conditions.origin = { ...o, coord: { lat: NaN, lng: NaN }, fetchedAt: undefined }; changed = true }
     if (changed) await db.put('trips', t)
   }
+}
+
+export async function listSpotRecs() { return (await dbp).getAll('spotRecs') }
+export async function saveSpotRec(r: SpotRecord) { await (await dbp).put('spotRecs', r) }
+export async function deleteSpotRec(id: string) { await (await dbp).delete('spotRecs', id) }
+export async function listPrefRecs() { return (await dbp).getAll('prefRecs') }
+export async function savePrefRec(r: PrefRecord) { await (await dbp).put('prefRecs', r) }
+export async function listTripLogs() { return (await dbp).getAll('tripLogs') }
+export async function saveTripLog(l: TripLog) { await (await dbp).put('tripLogs', l) }
+export async function deleteTripLog(id: string) { await (await dbp).delete('tripLogs', id) }
+
+/** 記録の書き出し・読み込み（別の端末へ移す・控えを取る）。キーは含めない */
+export async function exportRecords() {
+  const db = await dbp
+  return { kind: 'tabi-records', version: 1, exportedAt: new Date().toISOString(), spotRecs: await db.getAll('spotRecs'), prefRecs: await db.getAll('prefRecs'), tripLogs: await db.getAll('tripLogs') }
+}
+export async function importRecords(x: { spotRecs?: SpotRecord[]; prefRecs?: PrefRecord[]; tripLogs?: TripLog[] }) {
+  const db = await dbp
+  const tx = db.transaction(['spotRecs', 'prefRecs', 'tripLogs'], 'readwrite')
+  for (const r of x.spotRecs ?? []) await tx.objectStore('spotRecs').put(r)
+  for (const r of x.prefRecs ?? []) await tx.objectStore('prefRecs').put(r)
+  for (const r of x.tripLogs ?? []) await tx.objectStore('tripLogs').put(r)
+  await tx.done
 }
 
 export const newId = () => crypto.randomUUID()

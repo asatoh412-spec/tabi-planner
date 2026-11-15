@@ -216,3 +216,36 @@ details.notices.warn summary { color: #8a6d1d; }
 .update-bar { background: var(--accent); color: var(--accent-ink); text-align: center; font-size: 14px; padding: 6px; display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; }
 .update-bar button { padding: 4px 10px; font-size: 13px; }
 .update-bar .note { color: inherit; opacity: .85; }
+
+/* ---------- 旅の記録 ---------- */
+.records textarea { font-family: inherit; font-size: 15px; }
+.rec-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 12px; }
+.rec-summary > div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; text-align: center; }
+.rec-summary b { font-size: 24px; }
+.rec-summary span { color: var(--muted); font-size: 13px; }
+.rec-summary small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.jp-map { width: 100%; max-height: 70vh; display: block; margin: 8px auto; }
+.jp-map path { stroke: var(--surface); stroke-width: .7; cursor: pointer; }
+.jp-map path:hover { stroke: var(--ink); stroke-width: 1.2; }
+.jp-map .inset { fill: transparent; stroke: var(--muted); stroke-dasharray: 4 3; cursor: pointer; }
+.jp-map .inset-label { font-size: 16px; fill: var(--muted); pointer-events: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -2px; border: 1px solid var(--line); }
+.pref-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; margin: 8px 0; }
+.pref-grid button { border-left: 8px solid; padding: 6px 8px; text-align: left; display: flex; flex-direction: column; font-size: 14px; }
+.pref-grid small { color: var(--muted); font-size: 11px; }
+.rate-bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.rate-bar i { display: block; height: 100%; background: #3a8d3f; }
+.seg.wrap { flex-wrap: wrap; }
+.spot-list { list-style: none; padding: 0; margin: 4px 0; }
+.spot-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.spot-list li.hidden { opacity: .5; }
+.spot-list .check { margin: 0; flex: 1; min-width: 0; }
+.spot-list .memo { display: block; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+.spot-list .spot-edit { flex-basis: 100%; padding: 0 0 4px 28px; }
+.spot-list .memo-in { flex-basis: 100%; margin: 0 0 0 28px; padding: 6px 8px; font-size: 14px; }
+.spot-list a { color: var(--accent); font-size: 14px; }
+button.small { padding: 4px 8px; font-size: 13px; }
+.filebtn { display: inline-block; margin: 0; padding: 10px 14px; font-size: 15px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.filebtn input { display: none; }
+.row.wrap select { width: auto; margin: 0; }
