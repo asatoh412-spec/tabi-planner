@@ -36,7 +36,7 @@ function Trips({ open, create, draft, resume }: { open: (id: string) => void; cr
 }
 
 export default function App() {
-  const [view, setView] = useState<View>({ k: 'trips' })
+  const [view, setView] = useState<View>(() => (new URLSearchParams(location.search).get('tab') === 'records' ? { k: 'records' } : { k: 'trips' }))
   // 入力中の条件（範囲の指定に行って戻っても消えないように。端末にも控える）
   const [draft, setDraftState] = useState<StartRequest | null>(() => { try { const t = localStorage.getItem('tabi-draft'); return t ? JSON.parse(t) : null } catch { return null } })
   const setDraft = useCallback((d: StartRequest | null) => { setDraftState(d); try { if (d) localStorage.setItem('tabi-draft', JSON.stringify(d)); else localStorage.removeItem('tabi-draft') } catch { /* 保存できなくても続行 */ } }, [])
@@ -52,9 +52,8 @@ export default function App() {
   }, [])
   useEffect(() => {
     purgeExpiredGoogleCoords()
-    // 以前のPWA版が残した Service Worker とキャッシュを消す（古い版が表示され続けるのを防ぐ）
-    navigator.serviceWorker?.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {})
-    caches?.keys().then(ks => ks.forEach(k => caches.delete(k))).catch(() => {})
+    // ホーム画面に置けるアプリ（PWA）にするための Service Worker。ページは毎回ネットから取るので古い版は残らない（public/sw.js）
+    navigator.serviceWorker?.register('/sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {})
     const on = () => setOnline(true), off = () => setOnline(false)
     addEventListener('online', on); addEventListener('offline', off)
     return () => { removeEventListener('online', on); removeEventListener('offline', off) }

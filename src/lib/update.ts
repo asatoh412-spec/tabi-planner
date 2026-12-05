@@ -14,3 +14,20 @@ export async function hardUpdate() {
   try { for (const k of await caches.keys()) await caches.delete(k) } catch { /* なし */ }
   location.replace(`${location.pathname}?v=${Date.now()}`)
 }
+
+/** ホーム画面に追加（インストール）の案内。Chrome・Edge は beforeinstallprompt を出す。iPhone の Safari は出さない */
+type InstallEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }
+let deferred: InstallEvent | null = null
+const listeners = new Set<() => void>()
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e as InstallEvent; listeners.forEach(f => f()) })
+addEventListener('appinstalled', () => { deferred = null; listeners.forEach(f => f()) })
+export const canInstall = () => !!deferred
+export const isInstalled = () => matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true
+export const onInstallChange = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f) } }
+export async function install() {
+  if (!deferred) return false
+  await deferred.prompt()
+  const r = await deferred.userChoice
+  deferred = null; listeners.forEach(f => f())
+  return r.outcome === 'accepted'
+}

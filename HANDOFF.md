@@ -156,3 +156,14 @@
 - 書き出し：記録だけをJSONファイルに（キーは含めない）。読み込みは同じIDを上書き。
 - ついでの修正：宿（day.lodging）のGoogle座標も30日で消すようにした（以前は立ち寄り先だけだった）。
 - 未検証：実データでの名前の一致の精度、県コードの判定（海の上の座標など）。
+
+## 2026-12-05 PWA（ホーム画面に置けるアプリ）にした
+
+あきの要望「PWAとかのアプリにしてほしい」。以前（2026-11-13）、PWA版の Service Worker が古い版を出し続けたため、片付け役の sw.js にして PWA をやめていた。今回は同じ問題を起こさない形で戻した。
+- public/sw.js：ページ（HTML）はネット優先（cache: no-store）、取れないときだけ控え。/assets/*（名前に版の印が入る）は控え優先。version.json と他のサイト（Google・Claude・国土地理院）には関わらない。新しい sw.js は待たずに入れ替わる。IndexedDB には触らない。Cloudflare Access のログインへの転送は控えにしない。
+- App.tsx：起動時に sw.js を登録（updateViaCache:'none'）。以前の「SWとキャッシュを全部消す」処理は外した（hardUpdate は残す。解除→再読み込みで登録し直される）。
+- manifest.webmanifest（standalone、アイコン192/512/maskable、ショートカット「旅の記録」=/?tab=records）。index.html の manifest は crossorigin="use-credentials"（Access の後ろなので、付けないと manifest 取得がログインへ転送されてインストールできない）。
+- 設定に「アプリとして使う」（Chrome/Edge は beforeinstallprompt でボタン、iPhone は手順の案内）。
+- アイコンは Python(PIL) で作った地図ピン（public/icon-*.png）。
+- 確認：Chromium で Page.getInstallabilityErrors が空、オフラインで控えのページが出る、?tab=records で記録が開く。
+- 未検証：実機（Android の Chrome・iPhone）でのインストール、Cloudflare Access の下での manifest 取得。iPhone の Safari はホーム画面のアプリとブラウザで保存場所が別（キー・記録は移す必要）。

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getSettings, saveSettings } from '../db'
-import { BUILD, hardUpdate } from '../lib/update'
+import { BUILD, canInstall, hardUpdate, install, isInstalled, onInstallChange } from '../lib/update'
 import type { Settings as S } from '../types'
 import { claudeMessage, gsiGeocode, placesTextSearch, rakutenVacant, routesCompute } from '../api/clients'
 
@@ -82,6 +82,7 @@ export default function Settings() {
         </table>
       )}
       <Transfer current={s} onImport={async x => { await saveSettings(x); setS(x); setSaved(true) }} />
+      <InstallBox />
       <div className="box">
         <h3>アプリの版</h3>
         <p className="note">この端末の版：{BUILD.slice(0, 16).replace('T', ' ')}（UTC）。表示がおかしいときは下のボタンで更新してください。サイトのデータを消す必要はなく、キーや旅行は残ります。</p>
@@ -110,5 +111,21 @@ function Transfer({ current, onImport }: { current: S; onImport: (s: S) => void 
     <label>読み込む<textarea value={inp} onChange={e => setInp(e.target.value)} rows={3} placeholder="tabi1:… を貼り付け" /></label>
     <button disabled={!inp.trim()} onClick={() => { try { const x = dec(inp) as S; if (typeof x !== 'object' || !('googleKey' in x)) throw new Error(); onImport({ ...current, ...x }); setInp(''); setMsg('読み込みました') } catch { setMsg('読み込めませんでした（文字列が途中で切れていないか確認してください）') } }}>読み込む</button>
     {msg && <p className="note">{msg}</p>}
+  </div>
+}
+
+/** ホーム画面に追加（アプリとして使う） */
+function InstallBox() {
+  const [, tick] = useState(0)
+  useEffect(() => onInstallChange(() => tick(x => x + 1)), [])
+  if (isInstalled()) return <div className="box"><h3>アプリとして使う</h3><p className="note">アプリとして開いています。</p></div>
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent)
+  return <div className="box">
+    <h3>アプリとして使う</h3>
+    {canInstall()
+      ? <><p className="note">ホーム画面（パソコンならアプリ一覧）に置いて、アプリのように開けます。キーや旅行・記録はそのまま使えます。</p><button className="primary" onClick={install}>アプリとして追加する</button></>
+      : ios
+        ? <p className="note">iPhone・iPad：Safari の共有ボタン →「ホーム画面に追加」で置けます。※Safari では、ブラウザで開いたときとホーム画面から開いたときで保存場所が別になるため、キーや記録は「設定を別の端末に移す」「記録の控え」で移してください。</p>
+        : <p className="note">Android の Chrome：右上の︙ →「アプリをインストール」（または「ホーム画面に追加」）。パソコンの Chrome・Edge：アドレスバー右端のインストールのマーク。ボタンが出ないときは一度読み込み直してください。</p>}
   </div>
 }
