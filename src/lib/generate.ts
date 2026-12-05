@@ -82,11 +82,20 @@ export async function gatherCandidates(s: Settings, c: Conditions, areas: MapAre
 
 const lodgingCache = new Map<string, Candidate[]>()
 
+/** 宿を探す範囲（その日の最後の立ち寄り先からの距離。2026-11-12 の決定） */
+export const LODGING_KM = 8
+
+/**
+ * その日の最後の立ち寄り先から LODGING_KM 以内の宿泊施設。
+ * Places の範囲指定（locationBias）は「優先」なだけで範囲の外も返るため、距離で絞る（候補集めの inside と同じ考え方）。
+ * 絞らないと、評価の高い遠くの宿が選ばれ、宿までの移動が長くなる。
+ */
 export async function lodgingCandidates(s: Settings, c: Conditions, near: LatLng, area: string | undefined, meter: CostMeter): Promise<Candidate[]> {
   const key = `${near.lat.toFixed(3)},${near.lng.toFixed(3)}|${area ?? ''}|${c.lodging ?? ''}`
   if (!lodgingCache.has(key)) {
     meter.places++
-    const cs = await placesCandidates(s, `${c.lodging ?? ''} ${area ?? ''} ホテル 旅館`.trim(), near, 8000, 8, 'lodging')
+    const cs = (await placesCandidates(s, `${c.lodging ?? ''} ${area ?? ''} ホテル 旅館`.trim(), near, LODGING_KM * 1000, 8, 'lodging'))
+      .filter(h => distanceKm(h.location, near) <= LODGING_KM)
     cs.forEach(remember)
     lodgingCache.set(key, cs)
   }

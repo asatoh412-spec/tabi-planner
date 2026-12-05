@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getSettings, getTrip, listAreas, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
-import { CostMeter, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay } from '../lib/generate'
+import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay } from '../lib/generate'
 import { googleKey, remember, useLive } from '../lib/live'
 import Icon from './Icon'
 import { CHECKIN_BY, PACE_LIMITS, coordOf, nameOf, scheduleAndValidate, showTime } from '../lib/schedule'
@@ -207,7 +207,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
           <li className="tl-stop lodging"><div className="stop-head"><span className="kind-icon"><Icon name="lodging" /></span><b>{showTime(day.lodging.arrive, day.lodging.approx)}</b><span className="stop-name">{nameOf(day.lodging)}</span>{day.lodging.pinned && <span className="badge">固定</span>}</div>
             <p className="note">{CHECKIN_BY}までに着く想定。下の「宿の候補」から変えられます</p></li>
         </>}
-        {!day.lodging && di < plan.days.length - 1 && <li className="tl-end">宿：未定（「宿を探す」で選べます）</li>}
+        {!day.lodging && di < plan.days.length - 1 && <li className="tl-end">宿：未定（「その他の操作」の「宿を探し直す」で選べます）</li>}
         {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} /> <TransitBox leg={day.returnLeg} onChange={() => {}} /></li>}
         {di === plan.days.length - 1 && <li className="tl-end"><Icon name="gate" /><b>{showTime(fromMin(toMin(day.endTime) - day.slackMinutes), day.returnApprox)}</b> {c.origin?.label ?? '終点'} 着（{showTime(day.endTime, day.endApprox)}発の予定）</li>}
         {di === plan.days.length - 1 && c.endBasis === 'home' && c.end && <li className="tl-end"><Icon name="home" /><b>{c.end.slice(11, 16)}</b> 家に着く（{c.home ?? '自宅'}）{day.endApprox && <span className="note">（玄関口から約{c.homeTravelEst}分の目安）</span>}</li>}
@@ -391,8 +391,8 @@ function Hotels({ day, next, adults, onPick }: { day: Day; next: Day; adults: nu
   const areaWord = day.lodgingArea ?? '宿泊エリア'
   return <div className="box">
     <h3>宿の候補（{fmtDate(day.date)}泊）</h3>
-    {!day.hotelsFetchedAt && <p className="note">「宿を探す」で、この日の最後の立ち寄り先から3km以内の宿を探します</p>}
-    {day.hotelsFetchedAt && google.length === 0 && rakuten.length === 0 && <p className="note">宿が見つかりませんでした（半径3km）</p>}
+    {!day.hotelsFetchedAt && <p className="note">「その他の操作」の「宿を探し直す」で、この日の最後の立ち寄り先から{LODGING_KM}km以内の宿を探します</p>}
+    {day.hotelsFetchedAt && google.length === 0 && rakuten.length === 0 && <p className="note">宿が見つかりませんでした（最後の立ち寄り先から{LODGING_KM}km以内）</p>}
     {google.length > 0 && <ul className="list hotels">{google.map(h => <GoogleHotel key={h.placeId} placeId={h.placeId!} checkin={day.date} checkout={next.date} adults={adults} chosen={day.lodging?.placeId === h.placeId} onPick={onPick} />)}</ul>}
     {google.length > 0 && <p className="note">情報：Google Maps。空室と料金は各予約サイトで確認してください。</p>}
     {rakuten.length > 0 && <>

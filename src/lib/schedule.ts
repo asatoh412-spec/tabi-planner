@@ -124,7 +124,7 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     const idleLimit = isLast ? 60 : 150
     if (d.slackMinutes > idleLimit) issues.push({ dayIndex: i, kind: 'idle', text: isLast ? `${i + 1}日目：${d.startPoint && plan.days[i].returnLeg ? '玄関口' : '終点'}に着いてから出発まで約${d.slackMinutes}分あく（玄関口の近くで予定を足せる）` : `${i + 1}日目：宿に着くまで約${d.slackMinutes}分の余裕がある（予定を足せる）` })
     if (isLast && d.slackMinutes >= 0 && d.slackMinutes < 15 && plan.days[i].returnLeg) issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：玄関口に着くのが出発の${d.slackMinutes}分前で、乗り遅れの余裕がない` })
-    if (i < plan.days.length - 1 && !d.lodging) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目：宿が決まっていない（「宿を探す」で選べます）` })
+    if (i < plan.days.length - 1 && !d.lodging) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目：宿が決まっていない（「その他の操作」の「宿を探し直す」で選べます）` })
   })
   for (const m of missed) {
     const st = plan.days[m.dayIndex].stops.find(x => x.id === m.stopId) ?? plan.days[m.dayIndex].lodging
