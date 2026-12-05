@@ -167,3 +167,7 @@
 - アイコンは Python(PIL) で作った地図ピン（public/icon-*.png）。
 - 確認：Chromium で Page.getInstallabilityErrors が空、オフラインで控えのページが出る、?tab=records で記録が開く。
 - 未検証：実機（Android の Chrome・iPhone）でのインストール、Cloudflare Access の下での manifest 取得。iPhone の Safari はホーム画面のアプリとブラウザで保存場所が別（キー・記録は移す必要）。
+
+## 2026-12-05 自動改修（auto-improve ブランチ、main には未反映）
+
+- 宿の候補を最後の立ち寄り先から8km以内に絞った（Places の locationBias は範囲の外も返すため）／廃止した「範囲」「旅行中」タブや「3km」を指す古い文言を直した／推定の時刻が24時をまたぐときの丸めを直した。詳細・確認結果・取り込み方・質問はブランチ直下の AUTO_IMPROVE.md。
