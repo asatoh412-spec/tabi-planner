@@ -38,7 +38,7 @@ export function GoogleRouteMap({ routes, height = 320 }: { routes: MapRoute[]; h
     let cancelled = false
     const overlays: { setMap(m: google.maps.Map | null): void }[] = []
     ;(async () => {
-      if (!navigator.onLine) { setErr('オフラインのためGoogle地図は表示できません（「旅行中」タブで国土地理院の地図を使えます）'); return }
+      if (!navigator.onLine) { setErr('オフラインのためGoogle地図は表示できません（圏外に備える場合は、予定の「その他の操作」→「印刷・PDFで保存」で控えを作っておいてください）'); return }
       const s = await getSettings()
       if (!s.googleKey) { setErr('GoogleのAPIキーが未設定です'); return }
       try { await loadGoogleMaps(s.googleKey) } catch (e) { setErr((e as Error).message); return }

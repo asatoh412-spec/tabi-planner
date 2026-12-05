@@ -27,7 +27,7 @@ function Trips({ open, create, draft, resume }: { open: (id: string) => void; cr
         {draft && <button className="primary" onClick={resume}>入力中の旅行計画に戻る{draft.name ? `（${draft.name}）` : ''}</button>}
         <button className={draft ? '' : 'primary'} onClick={create}>新しい旅行</button>
       </div>
-      {trips.length === 0 && <p className="note">まだ旅行はありません。先に「範囲」で行き先の範囲を保存し、「設定」でAPIキーを入れてください。</p>}
+      {trips.length === 0 && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
       <ul className="trip-cards">
         {trips.map(t => <TripCard key={t.id} trip={t} areas={areas} onOpen={() => open(t.id)} onDelete={async () => { if (confirm(`「${t.name}」を削除しますか`)) { await deleteTrip(t.id); setTrips(trips.filter(x => x.id !== t.id)) } }} />)}
       </ul>
