@@ -337,10 +337,10 @@ function PrintPlan({ trip, plan }: { trip: Trip; plan: Plan }) {
       <h2>{i + 1}日目 {fmtDate(d.date)}</h2>
       <table><tbody>
         {i === 0 && c.home && <tr><td></td><td>自宅（{c.home}）→ {d.startPoint.label}（乗換案内で確認）</td></tr>}
-        <tr><td>{d.startTime}</td><td>{i === 0 ? '着' : '出発'}：{d.startPoint.label}</td></tr>
+        <tr><td>{showTime(d.startTime, d.startApprox)}</td><td>{i === 0 ? '着' : '出発'}：{d.startPoint.label}</td></tr>
         {d.stops.map((st, j) => <tr key={st.id}><td>{showTime(st.arrive, st.approx)}</td><td>{d.legs[j] ? `（${LEGMODE[d.legs[j].mode]} ${d.legs[j].estimated ? '約' : ''}${d.legs[j].minutes}分${st.transitIn ? `・${st.transitIn.depart ?? ''}発→${st.transitIn.arrive}着` : ''}）` : ''} <b>{nameOf(st)}</b>（{st.stayMin}分）{st.official?.hours ? `　営業：${st.official.hours}` : ''}</td></tr>)}
         {d.lodging && <tr><td>{showTime(d.lodging.arrive, d.lodging.approx)}</td><td>宿：<b>{nameOf(d.lodging)}</b></td></tr>}
-        {i === plan.days.length - 1 && <tr><td>{d.endTime}</td><td>{c.origin?.label ?? ''} 発{c.home ? ` → 自宅（${c.home}）` : ''}</td></tr>}
+        {i === plan.days.length - 1 && <tr><td>{showTime(d.endTime, d.endApprox)}</td><td>{c.origin?.label ?? ''} 発{c.home ? ` → 自宅（${c.home}）` : ''}</td></tr>}
       </tbody></table>
       {d.rainPlan && <p>雨の日：{d.rainPlan}</p>}
     </div>)}
