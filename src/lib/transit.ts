@@ -1,9 +1,12 @@
 import type { LatLng } from '../types'
+import { addDays, fromMin, toMin } from './time'
 
 /** 乗換案内へのリンク。Yahoo!の引数形式は実機で確認してから確定する（2026-11時点で未確認） */
 export function transitLinks(fromName: string, toName: string, from: LatLng, to: LatLng, date: string, hhmm: string, byArrival = false) {
-  const [y, m, d] = date.split('-')
-  const [hh, mm] = hhmm.split(':')
+  // 予定の計算では24時を過ぎた時刻を「24:30」のように持つので、翌日の「00:30」に直してから渡す
+  const over = Math.floor(toMin(hhmm) / (24 * 60))
+  const [y, m, d] = (over > 0 ? addDays(date, over) : date).split('-')
+  const [hh, mm] = (over > 0 ? fromMin(toMin(hhmm) - over * 24 * 60) : hhmm).split(':')
   const yahoo = new URLSearchParams({ from: fromName, to: toName, y, m, d, hh, m1: mm[0], m2: mm[1], type: byArrival ? '4' : '1' })
   return [
     { label: 'Yahoo!乗換案内', url: `https://transit.yahoo.co.jp/search/result?${yahoo}` },
