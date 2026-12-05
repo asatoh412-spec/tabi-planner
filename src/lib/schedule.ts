@@ -163,12 +163,12 @@ export async function scheduleAndValidate(s: Settings, c: Conditions, plan: Plan
   return { ...next, issues, wishHits, status: issues.some(x => x.kind !== 'idle') ? 'conflict' : 'ok' }
 }
 
-/** 推定の時刻は15分単位に丸めて「頃」を付ける */
+/** 推定の時刻は15分単位に丸めて「頃」を付ける。24時以降は「翌」を付ける（丸めた結果が24時をまたぐ場合も） */
 export function showTime(hhmm: string | undefined, approx?: boolean) {
   if (!hhmm) return ''
   const raw = toMin(hhmm)
-  if (raw >= 24 * 60) return `翌${fromMin(raw - 24 * 60)}${approx ? '頃' : ''}`
-  if (!approx) return hhmm
-  const m = Math.round(toMin(hhmm) / 15) * 15
-  return `${fromMin(m)}頃`
+  if (!approx && raw < 24 * 60) return hhmm
+  const m = approx ? Math.round(raw / 15) * 15 : raw
+  const t = m >= 24 * 60 ? `翌${fromMin(m - 24 * 60)}` : fromMin(m)
+  return approx ? `${t}頃` : t
 }
