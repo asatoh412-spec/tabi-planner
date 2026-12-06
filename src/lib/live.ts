@@ -18,7 +18,8 @@ export function fetchLive(id: string): Promise<Candidate | null> {
   if (cache.has(id)) return Promise.resolve(cache.get(id)!)
   if (!navigator.onLine) return Promise.resolve(null)
   if (!pending.has(id)) {
-    pending.set(id, getSettings().then(s => s.googleKey ? placeDetails(s, id) : null).then(c => { if (c) cache.set(id, c); return c }).catch(() => null))
+    // 終わったら pending から外す（成功は cache に入る）。外さないと、通信の失敗やキー未設定で一度 null になった場所を、ページを開いている間は取り直さなかった
+    pending.set(id, getSettings().then(s => s.googleKey ? placeDetails(s, id) : null).then(c => { if (c) cache.set(id, c); return c }).catch(() => null).finally(() => pending.delete(id)))
   }
   return pending.get(id)!
 }
