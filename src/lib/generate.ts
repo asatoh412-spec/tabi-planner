@@ -45,12 +45,18 @@ export async function gatherCandidates(s: Settings, c: Conditions, areas: MapAre
   // 必須・できれば：どの範囲にあるか分からないので、範囲ごとに探して一番近いものを採る
   for (const w of c.wishes.filter(w => w.priority === 'must' || w.priority === 'want')) {
     progress(`「${w.text}」を探しています`)
-    let hit: Candidate | undefined
+    // 以前の選び方（`|| hit ||`）では、最初の範囲で半径の外の候補が見つかると、後の範囲の半径の中の候補に替わらなかった（2026-12-06 修正）
+    let hit: Candidate | undefined, fallback: Candidate | undefined
     for (const a of areas) {
       const cs = await q(a, w.text, 3)
-      hit = (w.placeId && cs.find(x => x.id === w.placeId)) || hit || cs[0]
-      if (hit && distanceKm(hit.location, a.center) <= a.radiusKm) break
+      const own = w.placeId ? cs.find(x => x.id === w.placeId) : undefined
+      if (own) { hit = own; break } // 前に選んだ場所が見つかればそれを使う
+      const h = cs[0]
+      if (!h) continue
+      if (distanceKm(h.location, a.center) <= a.radiusKm) { hit = h; break }
+      fallback ??= h
     }
+    hit ??= fallback
     wishPlace[w.id] = hit
     if (hit) { w.placeId = hit.id; add([hit]) }
   }
