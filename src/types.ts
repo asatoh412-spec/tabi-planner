@@ -138,6 +138,8 @@ export interface Day {
   legs: Leg[]
   /** 最終日のみ：最後の立ち寄り先から玄関口（帰りの駅など）へ */
   returnLeg?: Leg
+  /** 最終日のみ：乗換案内で調べた、玄関口へ向かう公共交通の発車・到着時刻（使用者が入力。Stop.transitIn と同じ形。古い保存には無い） */
+  returnTransit?: Stop['transitIn']
   /** 最終日以外：その日に泊まる宿と、そこへの区間 */
   lodging?: Stop
   lodgingLeg?: Leg

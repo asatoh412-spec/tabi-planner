@@ -208,7 +208,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
             <p className="note">{CHECKIN_BY}までに着く想定。下の「宿の候補」から変えられます</p></li>
         </>}
         {!day.lodging && di < plan.days.length - 1 && <li className="tl-end">宿：未定（「その他の操作」の「宿を探し直す」で選べます）</li>}
-        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} /> <TransitBox leg={day.returnLeg} onChange={() => {}} /></li>}
+        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} /> <TransitBox leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) })} /></li>}
         {di === plan.days.length - 1 && <li className="tl-end"><Icon name="gate" /><b>{showTime(fromMin(toMin(day.endTime) - day.slackMinutes), day.returnApprox)}</b> {c.origin?.label ?? '終点'} 着（{showTime(day.endTime, day.endApprox)}発の予定）</li>}
         {di === plan.days.length - 1 && c.endBasis === 'home' && c.end && <li className="tl-end"><Icon name="home" /><b>{c.end.slice(11, 16)}</b> 家に着く（{c.home ?? '自宅'}）{day.endApprox && <span className="note">（玄関口から約{c.homeTravelEst}分の目安）</span>}</li>}
         {di === plan.days.length - 1 && c.home && c.origin && <li className="tl-leg">{c.origin.label} から自宅へ：<TransitLinks from={c.origin.label} to={c.home} date={day.date} time={day.endTime} /></li>}
@@ -340,6 +340,7 @@ function PrintPlan({ trip, plan }: { trip: Trip; plan: Plan }) {
         <tr><td>{showTime(d.startTime, d.startApprox)}</td><td>{i === 0 ? '着' : '出発'}：{d.startPoint.label}</td></tr>
         {d.stops.map((st, j) => <tr key={st.id}><td>{showTime(st.arrive, st.approx)}</td><td>{d.legs[j] ? `（${LEGMODE[d.legs[j].mode]} ${d.legs[j].estimated ? '約' : ''}${d.legs[j].minutes}分${st.transitIn ? `・${st.transitIn.depart ?? ''}発→${st.transitIn.arrive}着` : ''}）` : ''} <b>{nameOf(st)}</b>（{st.stayMin}分）{st.official?.hours ? `\u3000営業：${st.official.hours}` : ''}</td></tr>)}
         {d.lodging && <tr><td>{showTime(d.lodging.arrive, d.lodging.approx)}</td><td>宿：<b>{nameOf(d.lodging)}</b></td></tr>}
+        {i === plan.days.length - 1 && d.returnLeg && <tr><td>{showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)}</td><td>{`（${LEGMODE[d.returnLeg.mode]} ${d.returnLeg.estimated ? '約' : ''}${d.returnLeg.minutes}分${d.returnTransit ? `・${d.returnTransit.depart ?? ''}発→${d.returnTransit.arrive}着` : ''}）`} {c.origin?.label ?? ''} 着</td></tr>}
         {i === plan.days.length - 1 && <tr><td>{showTime(d.endTime, d.endApprox)}</td><td>{c.origin?.label ?? ''} 発{c.home ? ` → 自宅（${c.home}）` : ''}</td></tr>}
       </tbody></table>
       {d.rainPlan && <p>雨の日：{d.rainPlan}</p>}

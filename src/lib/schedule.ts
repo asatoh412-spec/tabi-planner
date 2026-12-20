@@ -15,6 +15,9 @@ export const PACE_LIMITS: Record<Pace, { stops: number; walkKm: number; label: s
 /** 宿に着きたい時刻の上限（その日の終了予定とは別。夕食を宿でとる想定も含め19時） */
 export const CHECKIN_BY = '19:00'
 
+/** 最終日の帰りの区間（最後の立ち寄り先→玄関口）の便に間に合わないときの印（missed の stopId に使う） */
+const RETURN_ID = '__return__'
+
 /** 同じ2点間の経路はセッション中は使い回す（Routes の呼び出し回数を抑える） */
 const routeCache = new Map<string, Awaited<ReturnType<typeof routeBetween>>>()
 export const apiCount = { routes: 0 }
@@ -93,8 +96,11 @@ export async function scheduleDay(s: Settings, c: Conditions, day: Day, isLast: 
     returnLeg = await makeLeg(s, c, prev, c.origin.coord, prevName, c.origin.label, day.date, fromMin(t))
     moveMinutes += returnLeg.minutes
     if (returnLeg.mode === 'walk') walkMeters += returnLeg.meters ?? 0
-    t += returnLeg.minutes
-    returnApprox = approx || !!returnLeg.estimated
+    // 帰りの区間も、使用者が調べた時刻があればそれを使う（ほかの区間の transitIn と同じ扱い）
+    const a = advance(t, approx, returnLeg, returnLeg.mode === 'train' ? day.returnTransit : undefined)
+    if (a.missed) missed.push({ stopId: RETURN_ID, at: a.missed })
+    t = a.t
+    returnApprox = a.approx
   }
   const end = lodging ? Math.min(toMin(day.endTime), toMin(CHECKIN_BY)) : toMin(day.endTime)
   return { ...day, stops, legs, returnLeg, returnApprox, lodging, lodgingLeg, walkMeters, moveMinutes, slackMinutes: end - t, missed }
@@ -127,6 +133,10 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     if (i < plan.days.length - 1 && !d.lodging) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目：宿が決まっていない（「その他の操作」の「宿を探し直す」で選べます）` })
   })
   for (const m of missed) {
+    if (m.stopId === RETURN_ID) {
+      issues.push({ dayIndex: m.dayIndex, kind: 'over_time', text: `${m.dayIndex + 1}日目「${c.origin?.label ?? '玄関口'}」へ向かう便（${m.at}発）に、前の予定が終わってからでは間に合わない` })
+      continue
+    }
     const st = plan.days[m.dayIndex].stops.find(x => x.id === m.stopId) ?? plan.days[m.dayIndex].lodging
     issues.push({ dayIndex: m.dayIndex, stopId: m.stopId, kind: 'over_time', text: `${m.dayIndex + 1}日目「${st ? nameOf(st) : ''}」へ向かう便（${m.at}発）に、前の予定が終わってからでは間に合わない` })
   }
