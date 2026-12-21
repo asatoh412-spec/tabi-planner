@@ -12,6 +12,7 @@
 - 範囲：その時間の外で、(1) メッセージが「[自動改修]」で始まる git commit、(2) auto-improve ブランチへの git push（--delete の後片付けは除く）だけを止める。あきが頼んだ修正など、ほかのコマンドは曜日を問わず通す。
 - 置き場所：`.claude/settings.json`（PreToolUse・Bash のフック）と `.claude/hooks/kaishu-jikan-gate.py`（判定。Python 3 の標準ライブラリだけ。手元の試しは `--now 2026-12-20T10:00` を付けて標準入力にフックと同じ JSON を渡す）。
 - 効く場所の注意：Claude Code の公式の説明では、Duet（プロジェクト）のクラウドのスレッドはリポジトリの `.claude/settings.json` のフックを読まない。効くのは、このリポジトリのフォルダーで起動した Claude Code（PC の Remote Control のスレッドを含む）だけ。クラウドのスレッドで止めるには別の仕組みが要る。
+- GitHub 側の見張り（2026-12-21 追加）：`.github/workflows/kaishu-jikan-watch.yml` と `.github/scripts/kaishu-jikan-watch.py`。push のたびに動き、時間外にコミットした「[自動改修]」のコミットと、時間外に push された auto-improve の新しいコミットを revert のコミットで取り消す（force push・履歴の書き換えはしない）。取り消した回は Actions の実行が失敗の印になる。どこから push しても効くが、使った利用枠は戻らない。
 
 
 作成：2026-11-11（Cowork の会話から引き継ぎ）

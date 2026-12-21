@@ -1,0 +1,57 @@
+# 自動改修の時刻の見張り
+# 日本時間の日曜 06:00〜13:45 の外に届いた「[自動改修]」のコミットと auto-improve への push を、
+# revert のコミットで取り消す（force push・履歴の書き換えはしない）。それ以外は何もしない。
+# 決まりと目的は HANDOFF.md の「自動改修の時刻の関所」。
+name: 自動改修の時刻の見張り
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kaishu-jikan-watch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    # 見張り自身の取り消しコミットには反応しない
+    if: github.actor != 'github-actions[bot]' && github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
+
+      - name: 取り消すコミットを選んで revert する
+        env:
+          BRANCH: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          PUSHED_AT: ${{ github.event.repository.pushed_at }}
+        run: |
+          set -euo pipefail
+          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            others=$(git for-each-ref --format='%(refname)' refs/remotes/origin | grep -v -x "refs/remotes/origin/$BRANCH" | grep -v -x "refs/remotes/origin/HEAD" || true)
+            new=$(git rev-list --reverse --no-merges "$AFTER" --not $others)
+          else
+            new=$(git rev-list --reverse --no-merges "$BEFORE..$AFTER")
+          fi
+          [ -n "$new" ] || { echo "新しいコミットなし"; exit 0; }
+          revert=$(python3 .github/scripts/kaishu-jikan-watch.py "$BRANCH" "${PUSHED_AT:-$(date +%s)}" $new)
+          [ -n "$revert" ] || { echo "時間内、または対象外のコミットだけでした"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for sha in $revert; do
+            git revert --no-edit "$sha"
+          done
+          for i in 1 2 3; do
+            if git push origin "HEAD:$BRANCH"; then pushed=1; break; fi
+            git pull --no-rebase --no-edit origin "$BRANCH"
+          done
+          [ "${pushed:-}" = 1 ] || { echo "::error::取り消しの push に失敗しました"; exit 1; }
+          echo "::error::日本時間の日曜 06:00〜13:45 の外の自動改修を取り消しました（あき 2026-12-21 の決まり）"
+          exit 1
