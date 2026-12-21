@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # 取り消したあと、残したコミットで APK を作り直すため（apk.yml があるときだけ）
 
 concurrency:
   group: kaishu-jikan-watch-${{ github.ref }}
@@ -43,6 +44,7 @@ jobs:
           [ -n "$new" ] || { echo "新しいコミットなし"; exit 0; }
           revert=$(python3 .github/scripts/kaishu-jikan-watch.py "$BRANCH" "${PUSHED_AT:-$(date +%s)}" $new)
           [ -n "$revert" ] || { echo "時間内、または対象外のコミットだけでした"; exit 0; }
+          n_new=$(echo $new | wc -w); n_rev=$(echo $revert | wc -w)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for sha in $revert; do
@@ -53,5 +55,10 @@ jobs:
             git pull --no-rebase --no-edit origin "$BRANCH"
           done
           [ "${pushed:-}" = 1 ] || { echo "::error::取り消しの push に失敗しました"; exit 1; }
+          # apk.yml はこの push の APK を作らない（時間外の自動改修を含むため）。
+          # 取り消さなかったコミットが残っていれば、取り消し後の main で APK を作り直す。
+          if [ "$BRANCH" = main ] && [ -f .github/workflows/apk.yml ] && [ "$n_rev" -lt "$n_new" ]; then
+            GH_TOKEN="${{ github.token }}" gh workflow run apk.yml --ref main || echo "::warning::APK の作り直しを始められませんでした"
+          fi
           echo "::error::日本時間の日曜 06:00〜13:45 の外の自動改修を取り消しました（あき 2026-12-21 の決まり）"
           exit 1
