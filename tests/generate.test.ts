@@ -104,6 +104,9 @@ test('日程の矛盾：帰りが先・14日超・当日中に着けない・使
   assert.match(timeProblem(c('2027-02-06T20:00', '2027-02-08T21:00', true), 300)!, /1日目のうち/)
   assert.match(timeProblem(c('2027-02-06T07:00', '2027-02-08T03:00', true), 300)!, /帰る日より前/)
   assert.equal(timeProblem(conditions()), null)
+  assert.match(timeProblem(conditions({ start: '2027-02-06T07:00' }))!, /帰る日が入っていません/)
+  assert.match(timeProblem(conditions({ end: '2027-02-06T07:00' }))!, /出発日が入っていません/)
+  assert.equal(timeProblem(conditions({ end: '2027-02-06T07:00' }), 0, Infinity), null)
 })
 test('重複だけの指摘では、組み直し（費用）に回さず知らせるだけにする', async () => {
   const p1 = { all: [place('x1', 1), place('x2', 1.2)], wishPlace: {} }
@@ -190,4 +193,21 @@ test('候補に無い必須だけが残ったときは、組み直し（費用�
     return calls.filter(x => x.url.includes('anthropic')).length
   }
   assert.deepEqual([await run(false), await run(true)], [1, 4])
+})
+test('夜に着く初日に宿が見つからなくても組み直しを繰り返さない。立ち寄り先の無い最終日の遅れは組み直す', async () => {
+  const claude = (calls: { url: string }[]) => calls.filter(x => x.url.includes('anthropic')).length
+  const o = { label: '駅', coord: at(300) }
+  const two = (a: object[], b: object[], lodgingArea?: string) => toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: a, lodgingArea }, { date: '2027-02-07', stops: b }] })
+  const s = (id: string, stayMin = 240) => ({ id, stayMin, kind: 'sight' })
+  let calls = fakeFetch((u, b) => u.includes('anthropic') ? two([], [s('l1'), s('l2', 180)], '遠い町') : b.includedType ? { body: { places: [] } } : null)
+  const p = await generatePlan({ ...settings, maxRepair: 3 }, conditions({ start: '2027-02-06T21:30', end: '2027-02-07T17:00', origin: o }), [area], { all: [place('l1', 301), place('l2', 301.2)], wishPlace: {} }, 'バランス', new CostMeter(), none)
+  assert.ok(p.issues.some(x => /宿が決まっていない/.test(x.text)))
+  assert.equal(claude(calls), 1)
+  assert.doesNotMatch(JSON.stringify(calls.filter(x => x.url.includes('places')).map(x => x.body)), /遠い町/)
+  let n = 0
+  place('far', 420); place('near', 401); place('hf', 420); place('hn', 401)
+  calls = fakeFetch((u, b) => u.includes('anthropic') ? two([s(n++ ? 'near' : 'far')], []) : b.includedType ? { body: { places: [raw('hf', 420), raw('hn', 401)] } } : null)
+  const q = await generatePlan({ ...settings, maxRepair: 3 }, conditions({ start: '2027-02-06T10:00', end: '2027-02-07T09:40', origin: { label: '駅', coord: at(400) } }), [area], { all: [place('far', 420), place('near', 401)], wishPlace: {} }, 'バランス', new CostMeter(), none)
+  assert.equal(q.days[0].stops[0].placeId, 'near')
+  assert.ok(claude(calls) >= 2)
 })

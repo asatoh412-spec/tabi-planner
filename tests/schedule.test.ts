@@ -54,6 +54,7 @@ test('公共交通：徒歩も車も経路が無い区間に、根拠のない�
   const p = await scheduleAndValidate(settings, c, plan([day('2027-02-06', [stop('z')])]))
   assert.deepEqual([p.days[0].legs[0].mode, p.days[0].legs[0].minutes], ['train', 0])
   assert.equal(p.issues.filter(x => /経路が見つからない/.test(x.text)).length, 2)
+  assert.equal(p.days[0].stops[0].approx, true) // 0分で足した到着時刻を、確かな時刻に見せない
   const p2 = await scheduleAndValidate(settings, c, plan([day('2027-02-06', [stop('z', 60, { transitIn: { depart: '09:10', arrive: '10:00' } })], { returnTransit: { depart: '15:00', arrive: '16:20' } })]))
   assert.equal(p2.days[0].stops[0].arrive, '10:00')
   assert.equal(p2.issues.filter(x => /経路が見つからない/.test(x.text)).length, 0)

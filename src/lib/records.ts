@@ -1,5 +1,6 @@
 // 旅の記録：名所の制覇率と、県ごとの関わりの深さ（経県値）を計算する
 import { request } from '../api/clients'
+import { addDays } from './time'
 import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog } from '../types'
 
 export const LEVELS: { v: PrefLevel; label: string; short: string }[] = [
@@ -57,15 +58,15 @@ export function prefStats(data: PrefSpots[], spots: SpotRecord[], prefs: PrefRec
   return out
 }
 
-/** 旅行の記録で行った所と一致した名所 */
-export interface SpotHit { id: string; pref: number; date: string; memo?: string }
+/** 旅行の記録で行った所と一致した名所。autoDates は、前の記録から自動で付けた日付 */
+export interface SpotHit { id: string; pref: number; date: string; memo?: string; autoDates?: string[] }
 /**
  * 旅行の記録を保存するときに書く名所の印。前にこの旅行から付けた印は外してから付け直す。
  * 手で付けた印と、ほかの旅行の記録から付いた印は変えない（付け替えると、こちらのチェックを外したときに印ごと消える）。
- * 自分の印の日付は、あとから手で直したものを残す。
- * others は、この旅行でチェックを外した所のうち、ほかの旅行の記録では行っている所。印は消さずに、その旅行の印にする
+ * 自分の印の日付は、自動で付けたままなら新しい日付にし、手で直してあれば残す。
+ * keep は otherTrips の結果（外さずに残す印）
  */
-export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], others: (SpotHit & { tripId: string })[] = []): SpotRecord[] {
+export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], keep: SpotRecord[] = []): SpotRecord[] {
   const byId = new Map(recs.map(r => [r.id, r]))
   const marks = new Map<string, SpotRecord>(recs.filter(r => r.fromTrip === tripId).map(r => [r.id, { ...r, visited: false, fromTrip: undefined }]))
   for (const h of hits) {
@@ -73,13 +74,39 @@ export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], o
     const mine = !!cur?.visited && cur.fromTrip === tripId
     if (cur?.visited && !mine) continue
     if (mine && marks.get(h.id)?.visited) continue // 同じ名所に2か所が当たったら、先の方のまま
-    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: (mine && cur.date) || h.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
+    const edited = mine && cur.date && !h.autoDates?.includes(cur.date)
+    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: edited ? cur.date : h.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
   }
-  for (const h of others) {
-    const cur = byId.get(h.id)
-    if (cur?.visited && marks.get(h.id)?.visited === false) marks.set(h.id, { ...cur, date: h.date, fromTrip: h.tripId })
-  }
+  for (const r of keep) if (marks.get(r.id)?.visited === false) marks.set(r.id, r)
   return [...marks.values()]
+}
+
+/** 前の記録で、この場所に自動で付けた日付。別の場所に入れ替わっていたら、前の記録で行った日を全部 */
+export function autoDates(log: TripLog | undefined, placeId: string): string[] {
+  const went = log?.items.filter(i => i.visited) ?? []
+  const same = went.filter(i => i.placeId === placeId)
+  return (same.length ? same : went).map(i => addDays(log!.start, i.day))
+}
+
+/**
+ * この旅行の記録から外れる印のうち、残すもの。ほかの旅行の記録で同じ名所に行っていれば、その旅行の印にする。
+ * 名前が取れず（圏外など）確かめられないときは、消さずにそのまま残す。lost は、この旅行で名前が取れなかった所の県
+ */
+export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotHit[], logs: TripLog[], data: PrefSpots[], getName: (placeId: string) => Promise<string | undefined>, lost: (number | undefined)[] = []): Promise<SpotRecord[]> {
+  const out: SpotRecord[] = []
+  for (const r of recs.filter(r => r.visited && r.fromTrip === tripId && !hits.some(h => h.id === r.id))) {
+    const spots = data.find(d => d.code === r.pref)?.spots ?? []
+    let unsure = lost.some(p => p === undefined || p === r.pref)
+    let kept: SpotRecord | undefined
+    for (const l of logs.filter(l => l.tripId !== tripId)) for (const i of l.items) {
+      if (kept || !i.visited || i.pref !== r.pref) continue
+      const name = await getName(i.placeId)
+      if (!name) unsure = true
+      else if (matchSpot(name, spots)?.id === r.id) kept = { ...r, date: addDays(l.start, i.day), fromTrip: l.tripId }
+    }
+    if (kept || unsure) out.push(kept ?? r)
+  }
+  return out
 }
 
 /** 国土地理院の住所変換で、座標から都道府県コードを求める */

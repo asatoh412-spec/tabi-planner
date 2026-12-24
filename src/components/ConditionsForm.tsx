@@ -195,7 +195,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
             <button className={c.endBasis !== 'home' ? 'on' : ''} onClick={() => upd({ endBasis: 'gateway' })}>玄関口を出る</button>
             <button className={c.endBasis === 'home' ? 'on' : ''} onClick={() => upd({ endBasis: 'home', homeTravelEst: null })}>家に着く</button>
           </div>
-          <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => { setTimeDetail(true); upd({ end: str(e.target.value) }) }} /></label>
+          <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => { setTimeDetail(true); moved.current = null; upd({ end: str(e.target.value) }) }} /></label>
         </div>
       </div>
       {(c.startBasis === 'home' || c.endBasis === 'home') && <label>家⇄玄関口の片道の所要時間（分）<input type="number" min={0} value={c.homeTravelMin ?? ''} onChange={e => upd({ homeTravelMin: Math.round(Number(e.target.value)) > 0 ? Math.round(Number(e.target.value)) : null, homeTravelEst: null })} placeholder="空欄なら目安を自動で調べます" /></label>}

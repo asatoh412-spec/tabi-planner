@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchSpot, prefStats, rateColor, spotMarks } from '../src/lib/records'
+import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog } from '../src/types'
 
@@ -30,13 +30,25 @@ test('同梱の名所リスト：47県・IDの重なりなし・出典あり', (
   assert.equal(new Set(all.map(s => s.id)).size, all.length)
   assert.ok(all.every(s => /^https?:\/\//.test(s.src)))
 })
-test('名所の印：ほかの旅行の印と手で付けた印は変えず、手で直した日付は残す。外しても、ほかの旅行で行っていれば残す', () => {
+test('名所の印：ほかの旅行の印と手で付けた印は変えず、手で直した日付は残す。自動の日付は合わせる', () => {
   const rec = (x: Partial<SpotRecord>): SpotRecord => ({ id: '2:城', pref: 2, visited: true, date: '2026-12-10', fromTrip: 'A', ...x })
   const hit = (date: string) => ({ id: '2:城', pref: 2, date })
   assert.deepEqual(spotMarks('A', [], [{ ...hit('2026-12-10'), memo: '雪' }]), [rec({ memo: '雪' })])
   assert.deepEqual(spotMarks('B', [rec({})], [hit('2026-12-20')]), []) // A の印のまま
   assert.deepEqual(spotMarks('A', [rec({ fromTrip: undefined })], [hit('2026-12-10')]), []) // 手で付けた印
-  assert.equal(spotMarks('A', [rec({ date: '2026-12-11' })], [hit('2026-12-10')])[0].date, '2026-12-11')
+  const again = (date: string, autoDates: string[]) => spotMarks('A', [rec({ date })], [{ ...hit('2026-12-12'), autoDates }])[0].date
+  assert.equal(again('2026-12-11', ['2026-12-10']), '2026-12-11') // 手で直した日付
+  assert.equal(again('2026-12-10', ['2026-12-10']), '2026-12-12') // 自動のままなら、行った日の変更に合わせる
   assert.deepEqual(spotMarks('A', [rec({})], []).map(r => [r.visited, r.fromTrip]), [[false, undefined]])
-  assert.deepEqual(spotMarks('A', [rec({})], [], [{ ...hit('2026-12-20'), tripId: 'B' }]).map(r => [r.visited, r.date, r.fromTrip]), [[true, '2026-12-20', 'B']])
+})
+test('名所の印：外しても、ほかの旅行で行っていればその旅行の印にし、名前が取れず確かめられなければ残す', async () => {
+  const r0 = rec('2:弘前城', { date: '2026-12-10', fromTrip: 'A' })
+  const item = (placeId: string, day: number) => ({ placeId, kind: 'sight' as const, day, visited: true, pref: 2 })
+  const logs = [log({ tripId: 'A', start: '2026-12-10', items: [item('p1', 0)] }), log({ tripId: 'B', start: '2026-12-20', items: [item('p2', 1)] })]
+  const run = async (name: string | undefined, lost: number[] = []) => spotMarks('A', [r0], [], await otherTrips('A', [r0], [], logs, data, async () => name, lost)).map(r => [r.visited, r.date, r.fromTrip])
+  assert.deepEqual(await run('弘前城（弘前公園）'), [[true, '2026-12-21', 'B']]) // 場所のIDが違っても、同じ名所なら
+  assert.deepEqual(await run('ねぶた'), [[false, '2026-12-10', undefined]])
+  assert.deepEqual(await run(undefined), [[true, '2026-12-10', 'A']])
+  assert.deepEqual(await run('ねぶた', [2]), [[true, '2026-12-10', 'A']])
+  assert.deepEqual(autoDates(logs[1], 'p2'), ['2026-12-21'])
 })

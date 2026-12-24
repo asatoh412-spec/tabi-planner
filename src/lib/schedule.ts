@@ -56,6 +56,9 @@ async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: 
   return { mode: 'train', minutes, estimated: true, transitLinks: transitLinks(aName, bName, a, b, date, hhmm) }
 }
 
+/** 経路が見つからず、0分で計算している区間か */
+export const noRoute = (l: Leg) => !l.estimated && l.meters === undefined
+
 /** 区間を進める。使用者が乗換案内で調べた時刻があればそれを使い、推定区間のあとは「頃」扱いにする */
 function advance(t: number, approx: boolean, leg: Leg, fixed?: { depart?: string; arrive: string }) {
   if (fixed) {
@@ -67,7 +70,7 @@ function advance(t: number, approx: boolean, leg: Leg, fixed?: { depart?: string
     const missed = approx || (dep ?? arr) >= t ? null : `${showTime(fromMin(dep ?? arr))}${dep === null ? '着' : '発'}`
     return { t: arr, approx: false, missed }
   }
-  return { t: t + leg.minutes, approx: approx || !!leg.estimated, missed: null }
+  return { t: t + leg.minutes, approx: approx || !!leg.estimated || noRoute(leg), missed: null }
 }
 
 /** 1日分の移動時間・到着出発時刻を計算する（stops の順番と滞在分はそのまま） */
@@ -130,8 +133,8 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     const longLegs = [...d.legs, d.lodgingLeg, d.returnLeg].filter((l): l is Leg => !!l && l.minutes > 180)
     if (longLegs.length) issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：1回の移動が${Math.max(...longLegs.map(l => l.minutes))}分かかる区間がある（場所が離れすぎ。同じ日は近い場所でまとめる）` })
     // 経路が見つからない区間は0分で計算される（船でしか行けない島など）。黙って進めない
-    const noRoute = [...d.legs.map((l, j) => [l, nameOf(d.stops[j]), d.stops[j].transitIn] as const), [d.lodgingLeg, d.lodging && nameOf(d.lodging), d.lodging?.transitIn] as const, [d.returnLeg, c.origin?.label, d.returnTransit] as const].filter(([l, , t]) => l && !l.estimated && l.meters === undefined && !(l.mode === 'train' && t) /* 調べた便の時刻が入っていれば、それで計算している */)
-    for (const [, name] of noRoute) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目「${name}」への経路が見つからない（移動時間は0分で計算している。行き方を確かめる）` })
+    const lost = [...d.legs.map((l, j) => [l, nameOf(d.stops[j]), d.stops[j].transitIn] as const), [d.lodgingLeg, d.lodging && nameOf(d.lodging), d.lodging?.transitIn] as const, [d.returnLeg, c.origin?.label, d.returnTransit] as const].filter(([l, , t]) => l && noRoute(l) && !(l.mode === 'train' && t) /* 調べた便の時刻が入っていれば、それで計算している */)
+    for (const [, name] of lost) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目「${name}」への経路が見つからない（移動時間は0分で計算している。行き方を確かめる）` })
     const visits = d.stops.filter(s => s.kind !== 'meal').length
     if (visits > pace.stops) issues.push({ dayIndex: i, kind: 'pace_count', text: `${i + 1}日目：立ち寄り${visits}か所（${pace.label}の上限${pace.stops}）` })
     if (d.walkMeters / 1000 > pace.walkKm) issues.push({ dayIndex: i, kind: 'pace_walk', text: `${i + 1}日目：歩行${(d.walkMeters / 1000).toFixed(1)}km（${pace.label}の上限${pace.walkKm}km）` })

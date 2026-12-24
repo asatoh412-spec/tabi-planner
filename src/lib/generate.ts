@@ -129,7 +129,7 @@ export async function assignLodging(s: Settings, c: Conditions, plan: Plan, mete
     const near = last ? coordOf(last) : await startOf(i)
     if (!near) continue
     progress(`${i + 1}日目の宿を選んでいます`)
-    const cs = await lodgingCandidates(s, c, near, d.lodgingArea, meter)
+    const cs = await lodgingCandidates(s, c, near, last && d.lodgingArea, meter)
     // 楽天の空室は「宿を探し直す」のときだけ調べるので、ここでは前に調べた分を残す（ほかの日の作り直しで消さない）
     const hotels: HotelCandidate[] = [...cs.map(h => ({ source: 'google' as const, placeId: h.id, fetchedAt: now })), ...d.hotels.filter(h => h.source === 'rakuten')]
     if (d.lodging?.pinned) { days[i] = { ...d, hotels, hotelsFetchedAt: now }; continue }
@@ -196,12 +196,16 @@ function describeCandidates(pool: Candidate[], dates: string[]) {
 /** 着くのが宿に入りたい時刻より後の日（最終日は除く）。回る時間が無いので、立ち寄り先を入れさせない */
 const arrivesLate = (c: Conditions, d: Day) => !!c.end && d.date < c.end.slice(0, 10) && toMin(d.startTime) >= Math.min(toMin(d.endTime), toMin(CHECKIN_BY))
 
+/** その日の時間の伝え方。遅く着く日に「21:30〜19:30」のような時間帯を渡さない */
+const dayText = (c: Conditions, d: Day, pinned = false) => (!arrivesLate(c, d) ? `${d.date} ${d.startTime}〜${d.endTime}`
+  : `${d.date} ${d.startTime}着（${pinned ? '宿へ行くだけの日。stops は固定した場所だけにする' : '宿へ行くだけの日。stops は空にする'}）`)
+
 function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, angle: string, areas: MapArea[]) {
   const pace = PACE_LIMITS[c.pace ?? 'standard']
   const w = (p: string) => c.wishes.filter(x => x.priority === p)
   const lines = [
     `観点：${angle}`,
-    `日程：${days.map(d => (arrivesLate(c, d) ? `${d.date} ${d.startTime}着（宿へ行くだけの日。stops は空にする）` : `${d.date} ${d.startTime}〜${d.endTime}`)).join('、')}`,
+    `日程：${days.map(d => dayText(c, d, d.stops.some(x => x.pinned))).join('、')}`,
     `範囲：${areas.map(a => `${a.name}（中心 ${a.center.lat.toFixed(3)},${a.center.lng.toFixed(3)}、半径${a.radiusKm}km）`).join('、')}`,
     `玄関口（初日の到着・最終日の出発）：${days[0].startPoint.label}（${days[0].startPoint.lat.toFixed(4)},${days[0].startPoint.lng.toFixed(4)}）`,
     `移動手段：${{ train: '電車中心', car: '車', walk_transit: '徒歩と公共交通' }[c.mode ?? 'walk_transit']}`,
@@ -217,6 +221,8 @@ function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, ang
 
 /** 日程の矛盾（帰りが先・長すぎる・現地で使える時間が無い）。費用をかける前に止めるため、画面と作成の両方で使う。問題が無ければ null */
 export function timeProblem(c: Conditions, travelMin = 0, maxDays = MAX_DAYS): string | null {
+  // 片方だけ空のまま作ると、頼んでいない日数の案になる。両方とも空なら「おまかせ」（作ったあとの時刻の変更では、日数が決まっているので止めない）
+  if (Number.isFinite(maxDays) && !c.start !== !c.end) return c.start ? '帰る日が入っていません' : '出発日が入っていません'
   if (!c.start || !c.end) return null
   if (c.end < c.start) return '帰りの日時が、出発の日時より前になっています'
   const d1 = c.start.slice(0, 10), d2 = c.end.slice(0, 10)
@@ -270,11 +276,12 @@ function planToDraft(p: Plan): Draft {
   return { days: p.days.map(d => ({ date: d.date, stops: d.stops.map(s => ({ id: s.placeId, stayMin: s.stayMin, kind: s.kind })), lodgingArea: d.lodgingArea, rainPlan: d.rainPlan })) }
 }
 
-/** 組み直しで直せる見込みのある指摘か。候補に無い必須と、立ち寄り先の無い日の遅れは、何度頼んでも直らない（費用だけかかる） */
+/** 組み直しで直せる見込みのある指摘か。候補に無い必須と、夜に着いて宿へ行くだけの日の遅れ・宿なしは、何度頼んでも直らない（費用だけかかる） */
 function canRepair(x: Issue, plan: Plan, c: Conditions, pool: CandidatePool) {
   if (isNoteOnly(x)) return false
   if (x.kind === 'missing_must') return c.wishes.some(w => w.priority === 'must' && !plan.wishHits[w.id] && pool.wishPlace[w.id])
-  return !(x.kind === 'over_time' && x.dayIndex !== null && !plan.days[x.dayIndex].stops.length)
+  const d = x.dayIndex === null ? undefined : plan.days[x.dayIndex]
+  return !(d && !d.stops.length && arrivesLate(c, d))
 }
 
 /** 1案を作る：組み立て→計算→検証→（破綻があれば）組み直し を上限回数まで */
@@ -319,7 +326,7 @@ export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayInde
   const pinned = day.stops.filter(x => x.pinned)
   pinned.forEach(p => { const l = peek(p.placeId); if (l && !pool.all.some(x => x.id === l.id)) pool.all.push(l) })
   const cands = pool.all.filter(x => !others.has(x.id))
-  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${day.date} ${day.startTime}〜${day.endTime}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
+  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
   progress(`${dayIndex + 1}日目を作り直しています`)
   const res = await claudeJSON<Draft>(s, SYSTEM, prompt, { tool: DRAFT_TOOL, maxTokens: 16000 })
   meter.add(res.usage)

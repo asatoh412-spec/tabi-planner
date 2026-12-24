@@ -6,7 +6,7 @@ import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchO
 import { fetchLive, googleKey, peek, remember, useLive } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
-import { CHECKIN_BY, PACE_LIMITS, coordOf, dropStaleTransit, nameOf, scheduleAndValidate, showTime } from '../lib/schedule'
+import { CHECKIN_BY, PACE_LIMITS, coordOf, dropStaleTransit, nameOf, noRoute, scheduleAndValidate, showTime } from '../lib/schedule'
 import { fmtDate, fromMin, jst, shiftTime, toMin } from '../lib/time'
 import { bookingLinks, transitLinks } from '../lib/transit'
 import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip } from '../types'
@@ -315,8 +315,11 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   )
 }
 
+/** 区間の分数。経路が見つからない区間は「0分」と出さない */
+const legMin = (l: Leg) => (noRoute(l) ? '時間は不明' : `${l.estimated ? '約' : ''}${l.minutes}分`)
+
 function LegLine({ leg }: { leg: Leg }) {
-  return <span className="leg"><Icon name={leg.mode} size={14} />{LEGMODE[leg.mode]} {leg.estimated ? '約' : ''}{leg.minutes}分{leg.meters && leg.mode !== 'train' ? `・${(leg.meters / 1000).toFixed(1)}km` : ''}
+  return <span className="leg"><Icon name={leg.mode} size={14} />{LEGMODE[leg.mode]} {legMin(leg)}{leg.meters && leg.mode !== 'train' ? `・${(leg.meters / 1000).toFixed(1)}km` : ''}
     {leg.estimated && <span className="badge warn">推定</span>}
   </span>
 }
@@ -430,9 +433,9 @@ function PrintPlan({ trip, plan }: { trip: Trip; plan: Plan }) {
       <table><tbody>
         {i === 0 && c.home && <tr><td></td><td>自宅（{c.home}）→ {d.startPoint.label}（乗換案内で確認）</td></tr>}
         <tr><td>{showTime(d.startTime, d.startApprox)}</td><td>{i === 0 ? '着' : '出発'}：{d.startPoint.label}</td></tr>
-        {d.stops.map((st, j) => <tr key={st.id}><td>{showTime(st.arrive, st.approx)}</td><td>{d.legs[j] ? `（${LEGMODE[d.legs[j].mode]} ${d.legs[j].estimated ? '約' : ''}${d.legs[j].minutes}分${st.transitIn ? `・${st.transitIn.depart ?? ''}発→${st.transitIn.arrive}着` : ''}）` : ''} <b>{nameOf(st)}</b>（{st.stayMin}分）{st.official?.hours ? `\u3000営業：${st.official.hours}` : ''}</td></tr>)}
+        {d.stops.map((st, j) => <tr key={st.id}><td>{showTime(st.arrive, st.approx)}</td><td>{d.legs[j] ? `（${LEGMODE[d.legs[j].mode]} ${legMin(d.legs[j])}${st.transitIn ? `・${st.transitIn.depart ?? ''}発→${st.transitIn.arrive}着` : ''}）` : ''} <b>{nameOf(st)}</b>（{st.stayMin}分）{st.official?.hours ? `\u3000営業：${st.official.hours}` : ''}</td></tr>)}
         {d.lodging && <tr><td>{showTime(d.lodging.arrive, d.lodging.approx)}</td><td>宿：<b>{nameOf(d.lodging)}</b></td></tr>}
-        {i === plan.days.length - 1 && d.returnLeg && <tr><td>{showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)}</td><td>{`（${LEGMODE[d.returnLeg.mode]} ${d.returnLeg.estimated ? '約' : ''}${d.returnLeg.minutes}分${d.returnTransit ? `・${d.returnTransit.depart ?? ''}発→${d.returnTransit.arrive}着` : ''}）`} {c.origin?.label ?? ''} 着</td></tr>}
+        {i === plan.days.length - 1 && d.returnLeg && <tr><td>{showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)}</td><td>{`（${LEGMODE[d.returnLeg.mode]} ${legMin(d.returnLeg)}${d.returnTransit ? `・${d.returnTransit.depart ?? ''}発→${d.returnTransit.arrive}着` : ''}）`} {c.origin?.label ?? ''} 着</td></tr>}
         {i === plan.days.length - 1 && <tr><td>{showTime(d.endTime, d.endApprox)}</td><td>{c.origin?.label ?? ''} 発{c.home ? ` → 自宅（${c.home}）` : ''}</td></tr>}
       </tbody></table>
       {d.rainPlan && <p>雨の日：{d.rainPlan}</p>}
