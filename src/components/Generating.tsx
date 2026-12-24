@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { getSettings, listAreas, newId, saveTrip } from '../db'
-import { CostMeter, fetchEvents, gatherCandidates, generatePlan } from '../lib/generate'
+import { CostMeter, fetchEvents, gatherCandidates, generatePlan, timeProblem } from '../lib/generate'
 import { ensureHomeTravel, ensureOrigin } from '../lib/geo'
 import type { Plan, Trip } from '../types'
 import type { StartRequest } from './ConditionsForm'
 
-export default function Generating({ req: req0, onDone, onCancel }: { req: StartRequest; onDone: (tripId: string) => void; onCancel: () => void }) {
+export default function Generating({ req: req0, onDone, onSaved, onMaking, onCancel }: { req: StartRequest; onDone: (tripId: string) => void; onSaved: (req: StartRequest) => void; onMaking: (d: 1 | -1) => void; onCancel: () => void }) {
   const [req, setReq] = useState(req0)
   const [needTravel, setNeedTravel] = useState('')
   const [travelIn, setTravelIn] = useState('')
@@ -14,6 +14,11 @@ export default function Generating({ req: req0, onDone, onCancel }: { req: Start
   const [error, setError] = useState('')
   const started = useRef(false)
   const stop = useRef(false)
+  const [stopping, setStopping] = useState(false)
+  const [partial, setPartial] = useState<{ id: string; msg: string } | null>(null)
+  // ほかの画面に移ったあとに完成しても、開いている画面から引き戻さない（旅行一覧に出る）
+  const shown = useRef(true)
+  useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
 
   useEffect(() => {
     if (started.current) return
@@ -21,6 +26,7 @@ export default function Generating({ req: req0, onDone, onCancel }: { req: Start
     setNeedTravel('')
     const meter = new CostMeter()
     const progress = (m: string) => { setLog(l => [...l, m]); setCost(meter.summary()) }
+    onMaking(1)
     ;(async () => {
       try {
         const s = await getSettings()
@@ -28,40 +34,55 @@ export default function Generating({ req: req0, onDone, onCancel }: { req: Start
         if (missing.length) throw new Error(`${missing.join('・')}のAPIキーが未設定です（設定タブ）`)
         const c = structuredClone(req.conditions)
         // 家の時刻を基準にするなら、先に家⇄玄関口の所要時間を決める。分からないまま0分で組むことはしない
-        if ((c.startBasis === 'home' || c.endBasis === 'home') && c.home && c.origin && !c.homeTravelMin) {
+        const byHome = c.startBasis === 'home' || c.endBasis === 'home'
+        const problem = timeProblem(c, c.homeTravelMin ?? 0)
+        if (problem) throw new Error(`${problem}。条件の「日程と移動」で直してください`)
+        if (byHome && !c.homeTravelMin && (!c.home || !c.origin)) { setNeedTravel(!c.origin ? '玄関口が決まっていない' : '自宅が入っていない'); return }
+        if (byHome && c.home && c.origin && !c.homeTravelMin) {
           progress('家から玄関口までの所要時間を調べています')
           await ensureOrigin(s, c)
           const t = await ensureHomeTravel(s, c, u => meter.add(u))
           if (!t) { setNeedTravel(c.homeTravelSource ?? ''); setCost(meter.summary()); return }
+          const p2 = timeProblem(c, t.minutes)
+          if (p2) throw new Error(`${p2}（片道 約${t.minutes}分）。条件の「日程と移動」で直してください`)
           progress(`家から${c.origin.label}まで 約${Math.floor(t.minutes / 60)}時間${t.minutes % 60}分（${c.homeTravelSource}）`)
         }
         const areas = (await listAreas()).filter(a => c.areaIds.includes(a.id))
         if (!areas.length) throw new Error('範囲が選ばれていません')
         const pool = await gatherCandidates(s, c, areas, meter, progress)
         progress(`候補 ${pool.all.length}か所を集めました`)
+        if (!pool.all.length) throw new Error('候補の場所が1つも見つかりませんでした。条件の「行き先」で名前や半径を変えてください') // 候補なしで Claude を呼んでも空の案しかできない
         const missingMust = c.wishes.filter(w => w.priority === 'must' && !pool.wishPlace[w.id])
         if (missingMust.length) progress(`注意：必須「${missingMust.map(w => w.text).join('、')}」が範囲内で見つかりませんでした`)
         const angles = c.angles.length ? c.angles : ['バランス']
         const plans: Plan[] = []
+        let failed = ''
         for (const a of angles) {
-          if (stop.current) break
-          plans.push(await generatePlan(s, c, areas, pool, a, meter, progress))
+          if (stop.current && plans.length) break // 1案もできていないうちは、最初の案ができるまで続ける
+          try { plans.push(await generatePlan(s, c, areas, pool, a, meter, progress)) } catch (e) {
+            // できている案（費用がかかっている）は捨てずに保存する
+            if (!plans.length) throw e
+            failed = `「${a}」の案を作る途中で失敗しました（${(e as Error).message}）。先にできた${plans.length}案は保存しました`
+            break
+          }
           setCost(meter.summary())
         }
         let events: Trip['events'] = []
-        if (req.withEvents && !stop.current) {
+        if (req.withEvents && !stop.current && !failed) {
           progress('見頃・イベントを調べています')
           try { events = await fetchEvents(s, areas, c, meter) } catch (e) { progress(`見頃・イベントの取得に失敗：${(e as Error).message}`) }
         }
         const trip: Trip = { id: newId(), name: req.name, conditions: c, plans, adoptedPlanId: null, events, createdAt: new Date().toISOString() }
         await saveTrip(trip)
+        onSaved(req0)
         progress(`完了：${meter.summary()}`)
-        onDone(trip.id)
+        if (failed) setPartial({ id: trip.id, msg: failed })
+        else if (shown.current) onDone(trip.id)
       } catch (e) {
         setError((e as Error).message)
-      }
+      } finally { onMaking(-1) }
     })()
-  }, [req, onDone])
+  }, [req, req0, onDone, onSaved, onMaking])
 
   return (
     <section className="page">
@@ -69,13 +90,17 @@ export default function Generating({ req: req0, onDone, onCancel }: { req: Start
       <ol className="log">{log.map((l, i) => <li key={i}>{l}</li>)}</ol>
       {cost && <p className="note">費用の目安：{cost}</p>}
       {needTravel && <div className="box warn-box">
-        <p>「{req.conditions.home}」から「{req.conditions.origin?.label}」までの所要時間を調べられませんでした（{needTravel}）。乗換案内などで調べた片道の所要時間を入れてください。</p>
+        <p>「{req.conditions.home ?? '自宅'}」から「{req.conditions.origin?.label ?? '玄関口'}」までの所要時間を調べられませんでした（{needTravel}）。乗換案内などで調べた片道の所要時間を入れてください。</p>
         <div className="row"><input type="number" min={1} value={travelIn} onChange={e => setTravelIn(e.target.value)} placeholder="分（例：220）" />
-          <button className="primary" disabled={!Number(travelIn)} onClick={() => { started.current = false; setLog([]); setReq({ ...req, conditions: { ...req.conditions, homeTravelMin: Number(travelIn) } }) }}>この時間で作る</button></div>
+          <button className="primary" disabled={!(Number(travelIn) >= 1)} onClick={() => { started.current = false; setLog([]); setReq({ ...req, conditions: { ...req.conditions, homeTravelMin: Math.round(Number(travelIn)) } }) }}>この時間で作る</button></div>
       </div>}
       {error
         ? <><p className="err">{error}</p><button onClick={onCancel}>条件に戻る</button></>
-        : <button onClick={() => { stop.current = true }}>今の案で止める</button>}
+        : partial
+          ? <><p className="err">{partial.msg}</p><button className="primary" onClick={() => onDone(partial.id)}>できた案を見る</button></>
+          : needTravel
+            ? <button onClick={onCancel}>条件に戻る</button>
+            : <button disabled={stopping} onClick={() => { stop.current = true; setStopping(true) }}>{stopping ? '今の案ができたら止めます' : '今の案で止める'}</button>}
     </section>
   )
 }

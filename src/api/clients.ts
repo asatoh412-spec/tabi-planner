@@ -2,16 +2,22 @@ import type { LatLng, Settings } from '../types'
 
 // すべてブラウザから直接呼ぶ（2026-11-09 にCORSプリフライトが通ることを確認済み）
 
+/** 呼び出しと応答の読み取り。つながらないとき・応答がJSONでないとき（502のHTML、途中で切れた本文）を、どのAPIの失敗か分かる言葉にする */
+async function request(name: string, url: string, init?: RequestInit) {
+  let r: Response
+  try { r = await fetch(url, init) } catch { throw new Error(`${name}につながりませんでした（通信の状態を確認してください）`) }
+  try { return { r, j: await r.json() } } catch { throw new Error(`${name} HTTP ${r.status}：応答を読み取れませんでした`) }
+}
+
 export async function gsiGeocode(address: string): Promise<{ title: string; coord: LatLng }[]> {
-  const r = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(address)}`)
+  const { r, j } = await request('国土地理院 住所検索', `https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(address)}`)
   if (!r.ok) throw new Error(`国土地理院 住所検索 HTTP ${r.status}`)
-  const j = (await r.json()) as { geometry: { coordinates: [number, number] }; properties: { title: string } }[]
-  return j.map(f => ({ title: f.properties.title, coord: { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] } }))
+  return (j as { geometry: { coordinates: [number, number] }; properties: { title: string } }[]).map(f => ({ title: f.properties.title, coord: { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] } }))
 }
 
 /** Places Text Search。fieldMask で料金区分が決まる（places.id のみなら無料枠無制限） */
 export async function placesTextSearch(s: Settings, query: string, center: LatLng, radiusM: number, fieldMask = 'places.id') {
-  const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+  const { r, j } = await request('Places', 'https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': fieldMask },
     body: JSON.stringify({
@@ -19,13 +25,12 @@ export async function placesTextSearch(s: Settings, query: string, center: LatLn
       locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: radiusM } },
     }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Places HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return j as { places?: unknown[] }
 }
 
 export async function routesCompute(s: Settings, a: LatLng, b: LatLng, mode: 'WALK' | 'DRIVE' | 'TRANSIT') {
-  const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+  const { r, j } = await request('Routes', 'https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters' },
     body: JSON.stringify({
@@ -34,13 +39,12 @@ export async function routesCompute(s: Settings, a: LatLng, b: LatLng, mode: 'WA
       travelMode: mode, languageCode: 'ja',
     }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Routes HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return j as { routes?: { duration: string; distanceMeters: number }[] }
 }
 
 export async function claudeMessage(s: Settings, prompt: string, maxTokens = 64) {
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
+  const { r, j } = await request('Claude', 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'content-type': 'application/json', 'x-api-key': s.anthropicKey, 'anthropic-version': '2023-06-01',
@@ -48,7 +52,6 @@ export async function claudeMessage(s: Settings, prompt: string, maxTokens = 64)
     },
     body: JSON.stringify({ model: s.claudeModel, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Claude HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return j as { content: { type: string; text?: string }[]; usage: { input_tokens: number; output_tokens: number } }
 }
@@ -61,8 +64,7 @@ export async function rakutenVacant(s: Settings, c: LatLng, radiusKm: number, ch
     datumType: '1', latitude: String(c.lat), longitude: String(c.lng), searchRadius: String(Math.min(3, Math.max(0.1, radiusKm))),
     checkinDate: checkin, checkoutDate: checkout, adultNum: String(adults), hits: '30',
   })
-  const r = await fetch(`https://openapi.rakuten.co.jp/engine/api/Travel/VacantHotelSearch/20170426?${p}`)
-  const j = await r.json()
+  const { r, j } = await request('楽天', `https://openapi.rakuten.co.jp/engine/api/Travel/VacantHotelSearch/20170426?${p}`)
   if (r.status === 404) return { hotels: [] as RakutenHotel[], raw: j }
   if (!r.ok) throw new Error(`楽天 HTTP ${r.status}: ${j?.error_description ?? j?.error ?? ''}`)
   const hotels: RakutenHotel[] = (j.hotels ?? []).map((h: unknown[]) => (h as { hotelBasicInfo?: RakutenHotel }[])[0]?.hotelBasicInfo).filter(Boolean)
@@ -114,7 +116,7 @@ const toCandidate = (p: RawPlace): Candidate => ({
 
 /** 営業時間・評価を含む検索（Enterprise料金：月1,000件まで無料） */
 export async function placesCandidates(s: Settings, query: string, center: LatLng, radiusM: number, max = 10, includedType?: string): Promise<Candidate[]> {
-  const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+  const { r, j } = await request('Places', 'https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': CANDIDATE_MASK },
     body: JSON.stringify({
@@ -123,7 +125,6 @@ export async function placesCandidates(s: Settings, query: string, center: LatLn
       locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: Math.min(50000, radiusM) } },
     }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Places HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return ((j.places ?? []) as RawPlace[]).map(toCandidate)
 }
@@ -132,7 +133,7 @@ export async function placesCandidates(s: Settings, query: string, center: LatLn
 /** 範囲の中だけを探す（locationBias と違い、範囲の外の同名の場所は返らない）。玄関口の自動選択に使う */
 export async function placesWithin(s: Settings, query: string, center: LatLng, radiusKm: number, includedType?: string) {
   const dLat = radiusKm / 111, dLng = radiusKm / (111 * Math.cos(center.lat * Math.PI / 180))
-  const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+  const { r, j } = await request('Places', 'https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': 'places.id,places.displayName,places.location,places.formattedAddress,places.types' },
     body: JSON.stringify({
@@ -141,27 +142,24 @@ export async function placesWithin(s: Settings, query: string, center: LatLng, r
       locationRestriction: { rectangle: { low: { latitude: center.lat - dLat, longitude: center.lng - dLng }, high: { latitude: center.lat + dLat, longitude: center.lng + dLng } } },
     }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Places HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return ((j.places ?? []) as RawPlace[]).map(toCandidate)
 }
 export async function placesLocate(s: Settings, query: string, center: LatLng, radiusM: number) {
-  const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+  const { r, j } = await request('Places', 'https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': 'places.id,places.displayName,places.location,places.formattedAddress' },
     body: JSON.stringify({ textQuery: query, languageCode: 'ja', regionCode: 'JP', pageSize: 5, locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: Math.min(50000, radiusM) } } }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Places HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return ((j.places ?? []) as RawPlace[]).map(toCandidate)
 }
 
 /** 1か所の詳細（表示用。保存しない） */
 export async function placeDetails(s: Settings, placeId: string, mask = 'id,displayName,location,formattedAddress,regularOpeningHours,rating,userRatingCount,googleMapsUri,primaryTypeDisplayName,priceLevel,photos'): Promise<Candidate> {
-  const r = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
+  const { r, j } = await request('Places', `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
     headers: { 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': mask },
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Places HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return toCandidate(j as RawPlace)
 }
@@ -169,7 +167,7 @@ export async function placeDetails(s: Settings, placeId: string, mask = 'id,disp
 export interface RouteResult { minutes: number; meters: number; polyline?: string }
 
 export async function routeBetween(s: Settings, a: LatLng, b: LatLng, mode: 'WALK' | 'DRIVE'): Promise<RouteResult | null> {
-  const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+  const { r, j } = await request('Routes', 'https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': s.googleKey, 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline' },
     body: JSON.stringify({
@@ -178,7 +176,6 @@ export async function routeBetween(s: Settings, a: LatLng, b: LatLng, mode: 'WAL
       travelMode: mode, languageCode: 'ja',
     }),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Routes HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   const x = j.routes?.[0]
   if (!x) return null
@@ -193,7 +190,7 @@ const webSearchTool = (n: number) => ({ type: 'web_search_20250305', name: 'web_
 export interface JsonTool { name: string; description: string; input_schema: Record<string, unknown> }
 
 async function callClaude(s: Settings, body: Record<string, unknown>) {
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
+  const { r, j } = await request('Claude', 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'content-type': 'application/json', 'x-api-key': s.anthropicKey, 'anthropic-version': '2023-06-01',
@@ -201,7 +198,6 @@ async function callClaude(s: Settings, body: Record<string, unknown>) {
     },
     body: JSON.stringify(body),
   })
-  const j = await r.json()
   if (!r.ok) throw new Error(`Claude HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return j as ClaudeResp
 }
@@ -244,7 +240,11 @@ export async function claudeJSON<T>(s: Settings, system: string, user: string, o
     const j = await callClaudeAll(s, body, addUsage)
     const t = (j.content ?? []).find(b => b.type === 'tool_use' && b.name === opts.tool!.name)
     const srcs = (j.content ?? []).filter(b => b.type === 'web_search_tool_result').flatMap(b => (Array.isArray(b.content) ? b.content : []).map(c => c.url ?? '')).filter(Boolean)
-    if (t?.input) return { data: t.input as T, usage, sources: srcs }
+    if (t && j.stop_reason === 'max_tokens') throw new Error('Claudeの返答が長さの上限で途中で切れました。もう一度試すか、日数や希望を減らしてください')
+    // 配列のはずの項目が配列でない（欠けている）引数は使わず、下の出し直しへ回す
+    const props = (opts.tool.input_schema.properties ?? {}) as Record<string, { type?: string }>
+    const input = t?.input as Record<string, unknown> | undefined
+    if (input && ((opts.tool.input_schema.required ?? []) as string[]).every(k => props[k]?.type !== 'array' || Array.isArray(input[k]))) return { data: input as T, usage, sources: srcs }
     const text0 = (j.content ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join('')
     try { return { data: extractJSON<T>(text0), usage, sources: [] } } catch { /* 下の出し直しへ */ }
     return repair(text0, j.stop_reason, [])

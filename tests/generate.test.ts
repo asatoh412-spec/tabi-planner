@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { claudeJSON, extractJSON } from '../src/api/clients'
+import { CostMeter, buildDaySkeletons, combinePlans, fetchOfficialInfo, gatherCandidates, generatePlan, lodgingCandidates, regenerateDay, timeProblem } from '../src/lib/generate'
+import type { MapArea, Trip } from '../src/types'
+import { at, conditions, day, fakeFetch, place, plan, settings, stop, textReply, toolReply } from './helpers'
+
+const area: MapArea = { id: 'ar', name: '町', center: at(0), radiusKm: 5, minZoom: 0, maxZoom: 0, createdAt: '', tilesSavedAt: null }
+const raw = (id: string, km: number, extra = {}) => ({ id, displayName: { text: `場所${id}` }, location: { latitude: at(km).lat, longitude: 140 }, ...extra })
+const none = () => {}
+const tripOf = (p: ReturnType<typeof plan>, c = conditions()): Trip => ({ id: 't', name: '', conditions: c, plans: [p], adoptedPlanId: null, events: [], createdAt: '' })
+
+test('日ごとの枠：家の時刻から所要時間を足し引きし、時刻が無ければペースの既定', () => {
+  const c = conditions({ start: '2027-02-06T07:00', end: '2027-02-07T21:00', startBasis: 'home', endBasis: 'home', home: '家' })
+  const d = buildDaySkeletons(c, [area], { minutes: 200, estimated: true })
+  assert.deepEqual(d.map(x => `${x.date} ${x.startTime}-${x.endTime}`), ['2027-02-06 10:20-19:30', '2027-02-07 09:00-17:40'])
+  assert.deepEqual([d[0].startApprox, d[1].endApprox], [true, true])
+})
+test('JSONの取り出し：前後の文章・コードブロック', () => {
+  assert.deepEqual(extractJSON('結果です。\n```json\n{"a":1}\n```\n以上'), { a: 1 })
+  assert.deepEqual(extractJSON('答え {"a":[1,2]} です'), { a: [1, 2] })
+  assert.throws(() => extractJSON('ありません'))
+})
+const tool = { name: 'submit', description: '', input_schema: { type: 'object', required: ['days'], properties: { days: { type: 'array' } } } }
+test('Claude の道具の引数が欠けている（途中で切れた）ときは、分かる言葉で失敗にする', async () => {
+  fakeFetch(() => toolReply('submit', {}, 'max_tokens'))
+  await assert.rejects(claudeJSON(settings, 's', 'u', { tool }), /途中で切れ/)
+})
+test('Claude の応答がJSONでない（502のHTML・切れた本文）ときと、つながらないときの文言', async () => {
+  fakeFetch(() => ({ status: 502, body: '<html>Bad gateway' }))
+  await assert.rejects(claudeJSON(settings, 's', 'u'), /^Error: Claude HTTP 502/)
+  fakeFetch(() => ({ body: '{"content":[{"ty' }))
+  await assert.rejects(claudeJSON(settings, 's', 'u'), /Claude.*応答を読み取れませんでした/)
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
+  await assert.rejects(claudeJSON(settings, 's', 'u'), /Claude.*つながりません/)
+})
+test('文章でしか答えなかったときは、JSONだけで出し直させて使用量も足す', async () => {
+  let n = 0
+  fakeFetch(() => textReply(n++ ? '{"days":[]}' : 'できました'))
+  const r = await claudeJSON<{ days: unknown[] }>(settings, 's', 'u', { tool })
+  assert.deepEqual([r.data.days, r.usage.input], [[], 2])
+})
+test('候補：範囲と玄関口の周辺から大きく外れた場所を捨てる', async () => {
+  fakeFetch((_u, b) => ({ body: { places: /お土産/.test(String(b.textQuery)) ? [raw('near', 0.5), raw('out', 90)] : [raw('in', 3), raw('out2', 40)] } }))
+  const r = await gatherCandidates(settings, conditions(), [area], new CostMeter(), none)
+  assert.deepEqual(r.all.map(x => x.id).sort(), ['in', 'near'])
+})
+test('宿の候補は8km以内', async () => {
+  fakeFetch(() => ({ body: { places: [raw('h9', 9), raw('h7', 7)] } }))
+  assert.deepEqual((await lodgingCandidates(settings, conditions(), at(0), undefined, new CostMeter())).map(x => x.id), ['h7'])
+})
+const pool = () => ({ all: [place('a', 1), place('b', 2)], wishPlace: {} })
+const c1 = () => conditions({ start: '2027-02-06T09:00', end: '2027-02-06T17:00' })
+test('組み直しの途中で通信に失敗しても、できている案を返す', async () => {
+  let n = 0
+  fakeFetch(u => !u.includes('anthropic') ? null : n++ ? { status: 529, body: { error: { message: 'Overloaded' } } } : toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [{ id: 'a', stayMin: 60, kind: 'sight' }] }] }))
+  const p = await generatePlan(settings, c1(), [area], pool(), 'バランス', new CostMeter(), none)
+  assert.deepEqual(p.days[0].stops.map(s => s.placeId), ['a'])
+  assert.equal(n, 2)
+})
+test('現地で使える時間が無い条件は、Claude を呼ぶ前に止める', async () => {
+  const calls = fakeFetch()
+  await assert.rejects(generatePlan(settings, conditions({ start: '2027-02-06T07:00', end: '2027-02-06T21:00', startBasis: 'home', endBasis: 'home', homeTravelMin: 430 }), [area], pool(), 'バランス', new CostMeter(), none), /使える時間/)
+  assert.equal(calls.length, 0)
+})
+test('1日だけ作り直す：固定した場所を残し、他の日の場所と古い帰りの便は入れない', async () => {
+  place('pin', 1); place('other', 2); place('new', 1.2); place('h', 1)
+  fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-07', stops: [{ id: 'new', stayMin: 60, kind: 'sight' }, { id: 'other', stayMin: 60, kind: 'sight' }] }] })
+    : u.includes('places') ? { body: { places: b.includedType ? [raw('h', 1)] : [raw('new', 1.2), raw('other', 2)] } } : null)
+  const p = plan([day('2027-02-06', [stop('other')]), day('2027-02-07', [stop('pin', 60, { pinned: true }), stop('old')], { returnTransit: { depart: '15:00', arrive: '15:30' } })])
+  const r = await regenerateDay(settings, tripOf(p), p, 1, [area], new CostMeter(), none)
+  assert.deepEqual(r.days[1].stops.map(s => s.placeId).sort(), ['new', 'pin'])
+  assert.equal(r.days[1].returnTransit, undefined)
+  assert.deepEqual(r.days[0].stops.map(s => s.placeId), ['other'])
+})
+test('案の組み合わせ：日ごとに選び、重なりを破綻にする', async () => {
+  fakeFetch(); place('a', 1); place('b', 2); place('h', 1)
+  const lodging = stop('h', 0, { kind: 'lodging' })
+  const p1 = plan([day('2027-02-06', [stop('a')], { lodging }), day('2027-02-07', [stop('b')])], { id: '1', angle: '甲' })
+  const p2 = plan([day('2027-02-06', [stop('b')], { lodging }), day('2027-02-07', [stop('a')])], { id: '2', angle: '乙' })
+  const r = await combinePlans(settings, { ...tripOf(p1), plans: [p1, p2] }, ['1', '2'])
+  assert.deepEqual(r.days.map(d => d.stops[0].placeId), ['a', 'a'])
+  assert.equal(r.issues.filter(x => /重複/.test(x.text)).length, 1)
+  assert.equal(p1.days[1].stops[0].placeId, 'b')
+})
+test('公式情報：2回目の取得で失敗しても、取れた分は残す', async () => {
+  'pqrstuvw'.split('').forEach((x, i) => place(x, i))
+  let n = 0
+  fakeFetch((u, b) => !u.includes('anthropic') ? { body: [] } : n++ ? { status: 529, body: { error: { message: 'Overloaded' } } }
+    : textReply(JSON.stringify({ items: [...String((b.messages as { content: string }[])[0].content).matchAll(/key=(\S+)/g)].map(m => ({ key: m[1], name: m[1], sourceUrl: 'https://e', official: true })) })))
+  const log: string[] = []
+  const { plan: r, failed } = await fetchOfficialInfo(settings, plan([day('2027-02-06', 'pqrstuvw'.split('').map(x => stop(x)))]), new CostMeter(), m => log.push(m))
+  assert.equal(r.days[0].stops.filter(s => s.official).length, 6)
+  assert.match(failed!, /529/)
+})
+test('日程の矛盾：帰りが先・14日超・当日中に着けない・使える時間なし', () => {
+  const c = (start: string, end: string, home = false) => conditions({ start, end, startBasis: home ? 'home' : 'gateway', endBasis: home ? 'home' : 'gateway' })
+  assert.equal(timeProblem(c('2027-02-06T07:00', '2027-02-06T21:00', true), 200), null)
+  assert.equal(timeProblem(c('2027-02-01T10:00', '2027-02-14T17:00')), null)
+  assert.match(timeProblem(c('2027-02-01T10:00', '2027-02-15T17:00'))!, /14日間まで.*15日間/)
+  assert.match(timeProblem(c('2027-02-07T10:00', '2027-02-06T17:00'))!, /より前/)
+  assert.match(timeProblem(c('2027-02-06T07:00', '2027-02-06T21:00', true), 430)!, /使える時間/)
+  assert.match(timeProblem(c('2027-02-06T20:00', '2027-02-08T21:00', true), 300)!, /1日目のうち/)
+  assert.match(timeProblem(c('2027-02-06T07:00', '2027-02-08T03:00', true), 300)!, /帰る日より前/)
+  assert.equal(timeProblem(conditions()), null)
+})

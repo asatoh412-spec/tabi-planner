@@ -15,7 +15,7 @@ type View =
   | { k: 'new'; initial?: { name: string; conditions: Conditions; withEvents?: boolean } }
   | { k: 'gen'; req: StartRequest } | { k: 'trip'; id: string }
 
-function Trips({ open, create, draft, resume }: { open: (id: string) => void; create: () => void; draft: StartRequest | null; resume: () => void }) {
+function Trips({ open, create, draft, resume, making }: { open: (id: string) => void; create: () => void; draft: StartRequest | null; resume: () => void; making: boolean }) {
   const [trips, setTrips] = useState<Trip[]>([])
   const [areas, setAreas] = useState<MapArea[]>([])
   useEffect(() => { listAreas().then(setAreas) }, [])
@@ -27,7 +27,8 @@ function Trips({ open, create, draft, resume }: { open: (id: string) => void; cr
         {draft && <button className="primary" onClick={resume}>入力中の旅行計画に戻る{draft.name ? `（${draft.name}）` : ''}</button>}
         <button className={draft ? '' : 'primary'} onClick={create}>新しい旅行</button>
       </div>
-      {trips.length === 0 && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
+      {making && <p className="busy">プランを作っています。できたらこの一覧に出ます</p>}
+      {trips.length === 0 && !making && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
       <ul className="trip-cards">
         {trips.map(t => <TripCard key={t.id} trip={t} areas={areas} onOpen={() => open(t.id)} onDelete={async () => { if (confirm(`「${t.name}」を削除しますか`)) { await deleteTrip(t.id); setTrips(trips.filter(x => x.id !== t.id)) } }} />)}
       </ul>
@@ -59,15 +60,24 @@ export default function App() {
     return () => { removeEventListener('online', on); removeEventListener('offline', off) }
   }, [])
   const onDone = useCallback((id: string) => setView({ k: 'trip', id }), [])
+  // 作成中の数（ほかの画面に移っても作成は続くので、一覧で知らせる）と、一覧の読み直しの印
+  const [making, setMaking] = useState(0)
+  const [rev, setRev] = useState(0)
+  const onMaking = useCallback((d: 1 | -1) => setMaking(n => n + d), [])
+  // 入力中の条件は、旅行として保存できるまで消さない（失敗・キー未設定・再読み込みで入力し直しになるのを防ぐ）
+  const onSaved = useCallback((req: StartRequest) => {
+    setRev(n => n + 1)
+    try { const t = localStorage.getItem('tabi-draft'); if (t && JSON.stringify(JSON.parse(t).conditions) === JSON.stringify(req.conditions)) setDraft(null) } catch { /* 残っていても困らない */ }
+  }, [setDraft])
   const tab = view.k === 'new' || view.k === 'gen' || view.k === 'trip' ? 'trips' : view.k
   return (
     <div className="app">
       {newer && <div className="update-bar no-print">新しい版があります <button onClick={hardUpdate}>更新する</button><span className="note">（キーや旅行は消えません）</span></div>}
       {!online && <div className="offline no-print">オフラインです（このアプリはオンラインで使います）</div>}
       <main>
-        {view.k === 'trips' && <Trips open={id => setView({ k: 'trip', id })} create={() => { setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
-        {view.k === 'new' && <ConditionsForm key={JSON.stringify(view.initial?.conditions ?? null).length} initial={view.initial ?? draft ?? undefined} onDraft={setDraft} onStart={req => { setDraft(null); setView({ k: 'gen', req }) }} />}
-        {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onCancel={() => setView({ k: 'new', initial: { name: view.req.name, conditions: view.req.conditions } })} />}
+        {view.k === 'trips' && <Trips key={rev} making={making > 0} open={id => setView({ k: 'trip', id })} create={() => { setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
+        {view.k === 'new' && <ConditionsForm key={JSON.stringify(view.initial?.conditions ?? null).length} initial={view.initial ?? draft ?? undefined} onDraft={setDraft} onStart={req => setView({ k: 'gen', req })} />}
+        {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onCancel={() => setView({ k: 'new', initial: view.req })} />}
         {view.k === 'trip' && <TripView tripId={view.id} onBack={() => setView({ k: 'trips' })} onRegenerate={(c, name) => setView({ k: 'new', initial: { name, conditions: c } })} />}
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}

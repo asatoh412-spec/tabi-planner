@@ -2,13 +2,11 @@ import { claudeJSON, gsiGeocode, placesCandidates, rakutenVacant, type Candidate
 import { newId } from '../db'
 import type { Conditions, Day, EventInfo, HotelCandidate, LatLng, MapArea, OfficialInfo, Plan, Settings, Stop, StopKind, Trip } from '../types'
 import { peek, remember } from './live'
-import { PACE_LIMITS, apiCount, coordOf, nameOf, scheduleAndValidate } from './schedule'
-import { addDays, daysBetween, dow, fromMin, toMin, today } from './time'
+import { PACE_LIMITS, apiCount, coordOf, dropStaleTransit, nameOf, scheduleAndValidate } from './schedule'
+import { MAX_DAYS, addDays, daysBetween, dow, shiftTime, toMin, today } from './time'
 import { distanceKm, ensureHomeTravel, ensureOrigin, validCoord } from './geo'
 
 export type Progress = (msg: string) => void
-
-const shift = (hhmm: string, min: number) => fromMin(Math.max(0, Math.min(24 * 60 - 1, toMin(hhmm) + min)))
 
 /** 費用の集計（概算。為替は1ドル150円と仮定） */
 export class CostMeter {
@@ -75,7 +73,8 @@ export async function gatherCandidates(s: Settings, c: Conditions, areas: MapAre
     progress(`${c.origin.label}の周辺の候補を探しています`)
     meter.places++
     const near = await placesCandidates(s, `${c.origin.label} 周辺 お土産 カフェ`, c.origin.coord, 2000, 6)
-    add(near)
+    // ここも範囲指定は「優先」なだけなので、離れた場所を捨てる（inside と同じ余裕：2km＋5km）
+    add(near.filter(x => distanceKm(x.location, c.origin!.coord) <= 7))
   }
   void main
 
@@ -205,6 +204,21 @@ function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, ang
   return lines.join('\n')
 }
 
+/** 日程の矛盾（帰りが先・長すぎる・現地で使える時間が無い）。費用をかける前に止めるため、画面と作成の両方で使う。問題が無ければ null */
+export function timeProblem(c: Conditions, travelMin = 0): string | null {
+  if (!c.start || !c.end) return null
+  if (c.end < c.start) return '帰りの日時が、出発の日時より前になっています'
+  const d1 = c.start.slice(0, 10), d2 = c.end.slice(0, 10)
+  const n = Math.round((Date.parse(d2) - Date.parse(d1)) / 864e5) + 1
+  if (n > MAX_DAYS) return `一度に作れるのは${MAX_DAYS}日間までです（今の日程は${n}日間）。旅行を分けてください`
+  const s = toMin(c.start.slice(11, 16)) + (c.startBasis === 'home' ? travelMin : 0)
+  const e = toMin(c.end.slice(11, 16)) - (c.endBasis === 'home' ? travelMin : 0)
+  if (s >= 24 * 60) return '家を出る時刻と片道の所要時間では、1日目のうちに玄関口に着けません'
+  if (e <= 0) return '家に着く時刻と片道の所要時間では、玄関口を出るのが帰る日より前になります'
+  if (n === 1 && s >= e) return '現地で使える時間がありません（玄関口に着く時刻が、玄関口を出る時刻より後になります）'
+  return null
+}
+
 export function buildDaySkeletons(c: Conditions, areas: MapArea[], travel: { minutes: number; estimated: boolean } | null = null): Day[] {
   const area = areas[0]
   const startDate = c.start?.slice(0, 10) ?? addDays(today(), 7)
@@ -214,8 +228,8 @@ export function buildDaySkeletons(c: Conditions, areas: MapArea[], travel: { min
   const origin = c.origin ? { ...c.origin.coord, label: c.origin.label, fetchedAt: c.origin.fetchedAt } : { ...area.center, label: `${area.name}（範囲の中心）` }
   return dates.map((date, i) => ({
     date,
-    startTime: i === 0 && c.start ? shift(c.start.slice(11, 16), c.startBasis === 'home' ? travel?.minutes ?? 0 : 0) : relaxed ? '10:00' : '09:00',
-    endTime: i === dates.length - 1 && c.end ? shift(c.end.slice(11, 16), c.endBasis === 'home' ? -(travel?.minutes ?? 0) : 0) : relaxed ? '18:00' : '19:30',
+    startTime: i === 0 && c.start ? shiftTime(c.start.slice(11, 16), c.startBasis === 'home' ? travel?.minutes ?? 0 : 0) : relaxed ? '10:00' : '09:00',
+    endTime: i === dates.length - 1 && c.end ? shiftTime(c.end.slice(11, 16), c.endBasis === 'home' ? -(travel?.minutes ?? 0) : 0) : relaxed ? '18:00' : '19:30',
     startApprox: i === 0 && !!c.start && c.startBasis === 'home' && (!travel || travel.estimated),
     endApprox: i === dates.length - 1 && !!c.end && c.endBasis === 'home' && (!travel || travel.estimated),
     startPoint: origin, stops: [], legs: [], walkMeters: 0, moveMinutes: 0, slackMinutes: 0, hotels: [],
@@ -250,6 +264,8 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
   await ensureOrigin(s, c)
   if ((c.startBasis === 'home' || c.endBasis === 'home') && !c.homeTravelMin && !c.homeTravelEst) progress('家から玄関口までの所要時間の目安を調べています')
   const travel = await ensureHomeTravel(s, c, u => meter.add(u))
+  const problem = timeProblem(c, travel?.minutes ?? 0)
+  if (problem) throw new Error(problem)
   const skeleton = buildDaySkeletons(c, areas, travel)
   const base = `${describeConditions(c, skeleton, pool, angle, areas)}\n\n候補（id | 名前 | 種類 | 評価(件数) | 緯度,経度 | 該当曜日の営業時間）：\n${describeCandidates(pool.all, skeleton.map(d => d.date))}`
   progress(`「${angle}」の案を組み立てています`)
@@ -264,7 +280,13 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
     if (!plan.issues.length || attempt >= s.maxRepair) return plan
     progress(`「${angle}」の破綻を直しています（${plan.issues.length}件）`)
     const fix = `${base}\n\n前回の案：\n${JSON.stringify(planToDraft(plan))}\n\n計算で見つかった破綻：\n${plan.issues.map(i => `- ${i.text}`).join('\n')}\n\n各日の移動時間（分）と空き時間：\n${plan.days.map((d, i) => `${i + 1}日目 移動${d.moveMinutes}分・余り${d.slackMinutes}分・歩行${(d.walkMeters / 1000).toFixed(1)}km`).join('\n')}\n\n破綻を解消した案を同じ形式で出し直してください。必須同士がどうしても両立しない場合も、必須を黙って外さず、入れたまま出してください。`
-    res = await claudeJSON<Draft>(s, SYSTEM, fix, { tool: DRAFT_TOOL, maxTokens: 16000 })
+    try {
+      res = await claudeJSON<Draft>(s, SYSTEM, fix, { tool: DRAFT_TOOL, maxTokens: 16000 })
+    } catch (e) {
+      // 組み直しに失敗しても、できている案（費用がかかっている）は捨てずに返す
+      progress(`組み直しに失敗したので、直す前の案を残します：${(e as Error).message}`)
+      return plan
+    }
     meter.add(res.usage)
     plan = draftToPlan(res.data, skeleton, angle, pool.all)
   }
@@ -283,25 +305,25 @@ export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayInde
   progress(`${dayIndex + 1}日目を作り直しています`)
   const res = await claudeJSON<Draft>(s, SYSTEM, prompt, { tool: DRAFT_TOOL, maxTokens: 16000 })
   meter.add(res.usage)
-  const one = draftToPlan(res.data, [day], plan.angle, cands, plan)
+  // 帰りの便の時刻は、最後の立ち寄り先が変わるので引き継がない。ほかの日の場所は、返ってきても採らない
+  const one = draftToPlan(res.data, [{ ...day, returnTransit: undefined }], plan.angle, cands, { ...plan, days: [day] })
+  // 固定した場所が返答から抜けていたら、元の順番の位置に戻す
+  for (const p of pinned) if (!one.days[0].stops.some(x => x.placeId === p.placeId)) one.days[0].stops.splice(day.stops.indexOf(p), 0, { ...p, transitIn: undefined })
   const days = plan.days.map((d, i) => (i === dayIndex ? { ...one.days[0], hotels: d.hotels, hotelsFetchedAt: d.hotelsFetchedAt, lodging: d.lodging?.pinned ? d.lodging : undefined } : d))
   const withLodging = await assignLodging(s, c, { ...plan, days }, meter, progress)
   progress('移動時間と営業時間を確認しています')
-  return scheduleAndValidate(s, c, withLodging)
+  return scheduleAndValidate(s, c, { ...withLodging, days: withLodging.days.map((_, i) => dropStaleTransit(plan.days, withLodging.days, i)) })
 }
 
 /** 日ごとに別の案を選んで1つにまとめ、つなぎ目を検証し直す */
 export async function combinePlans(s: Settings, trip: Trip, picks: string[]): Promise<Plan> {
-  const days = picks.map((pid, i) => structuredClone(trip.plans.find(p => p.id === pid)!.days[i]))
+  const src = picks.map(pid => structuredClone(trip.plans.find(p => p.id === pid)!.days))
+  const picked = src.map((d, i) => d[i])
+  const days = src.map((d, i) => dropStaleTransit(d, picked, i))
   const angle = `組み合わせ（${picks.map((pid, i) => `${i + 1}日目:${trip.plans.find(p => p.id === pid)!.angle}`).join('・')}）`
   const plan: Plan = { id: newId(), angle, days, issues: [], status: 'ok', attempts: 1, createdAt: new Date().toISOString(), wishHits: {} }
-  // 同じ場所が2日に入っていないか
-  const seen = new Map<string, number>()
-  const dup: string[] = []
-  days.forEach((d, i) => d.stops.forEach(x => { if (seen.has(x.placeId)) dup.push(`${seen.get(x.placeId)! + 1}日目と${i + 1}日目に「${nameOf(x)}」が重複`); else seen.set(x.placeId, i) }))
-  const checked = await scheduleAndValidate(s, trip.conditions, plan)
-  if (dup.length) { checked.issues.push(...dup.map(text => ({ dayIndex: null, kind: 'other' as const, text }))); checked.status = 'conflict' }
-  return checked
+  // 同じ場所が2日に入っていないかは validatePlan が調べる
+  return scheduleAndValidate(s, trip.conditions, plan)
 }
 
 // ---------- 見頃・イベント（ウェブ検索、出典付き） ----------
@@ -319,18 +341,22 @@ export async function fetchEvents(s: Settings, areas: MapArea[], c: Conditions, 
 
 // ---------- 公式サイトの控え（ウェブ検索、出典付き） ----------
 
-export async function fetchOfficialInfo(s: Settings, plan: Plan, meter: CostMeter, progress: Progress): Promise<Plan> {
+/** 6か所ずつ調べる。途中で失敗したら、取れた分だけ入れて failed に理由を返す（1つも取れなければ例外） */
+export async function fetchOfficialInfo(s: Settings, plan: Plan, meter: CostMeter, progress: Progress): Promise<{ plan: Plan; failed?: string }> {
   const stops = plan.days.flatMap(d => d.stops).filter(x => !x.official)
   const now = new Date().toISOString()
   const found = new Map<string, OfficialInfo>()
+  let failed: string | undefined
+  type Item = { key: string; name: string; address?: string; hours?: string; closed?: string; fee?: string; highlight?: string; sourceUrl?: string; official: boolean }
   for (let i = 0; i < stops.length; i += 6) {
     const batch = stops.slice(i, i + 6)
     progress(`公式サイトを確認しています（${i + 1}〜${i + batch.length}／${stops.length}か所）`)
     const list = batch.map(x => { const l = peek(x.placeId); return `- key=${x.placeId} | ${l?.name ?? ''} | ${l?.address ?? ''}` }).join('\n')
-    const res = await claudeJSON<{ items: { key: string; name: string; address?: string; hours?: string; closed?: string; fee?: string; highlight?: string; sourceUrl?: string; official: boolean }[] }>(s,
+    const res = await claudeJSON<{ items: Item[] }>(s,
       'ウェブ検索で各施設の公式サイト（なければ自治体・観光協会のページ）を探し、そこに書かれている内容だけを書く。記憶から書かない。見つからない項目は省く。出力はJSONのみ。',
       `次の施設について、公式の名称・住所・営業時間・定休日・料金・見どころ（1文）と、その出典URLを調べてください。公式サイトが見つからない場合は official:false。\n${list}\n\n{"items":[{"key":"","name":"","address":"","hours":"","closed":"","fee":"","highlight":"","sourceUrl":"","official":true}]}`,
-      { maxSearches: batch.length * 2, maxTokens: 6000 })
+      { maxSearches: batch.length * 2, maxTokens: 6000 }).catch((e: Error) => { if (!found.size) throw e; failed = e.message; return null })
+    if (!res) break
     meter.add(res.usage)
     for (const it of res.data.items ?? []) {
       let coord
@@ -339,7 +365,7 @@ export async function fetchOfficialInfo(s: Settings, plan: Plan, meter: CostMete
     }
     for (const x of batch) if (!found.has(x.placeId)) found.set(x.placeId, { name: peek(x.placeId)?.name ?? '（名称不明）', checkedAt: now, needsCheck: true })
   }
-  return { ...plan, days: plan.days.map(d => ({ ...d, stops: d.stops.map(x => (found.has(x.placeId) ? { ...x, official: found.get(x.placeId) } : x)) })) }
+  return { failed, plan: { ...plan, days: plan.days.map(d => ({ ...d, stops: d.stops.map(x => (found.has(x.placeId) ? { ...x, official: found.get(x.placeId) } : x)) })) } }
 }
 
 // ---------- 宿（Google Places の宿泊施設＋予約サイトへのリンク、楽天キーがあれば空室検索も） ----------

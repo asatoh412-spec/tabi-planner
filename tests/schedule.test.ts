@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { dropStaleTransit, scheduleAndValidate } from '../src/lib/schedule'
+import { conditions, day, fakeFetch, place, plan, settings, stop } from './helpers'
+
+const texts = (p: { issues: { text: string }[] }) => p.issues.map(x => x.text).join('\n')
+
+test('1日の計算：徒歩の区間・滞在・玄関口に着くまで', async () => {
+  fakeFetch(); place('a', 1); place('b', 2)
+  const r = await scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop('a'), stop('b')])]))
+  const d = r.days[0]
+  assert.deepEqual(d.stops.map(s => `${s.arrive}-${s.depart}`), ['09:13-10:13', '10:26-11:26'])
+  assert.equal(d.returnLeg!.minutes, 25)
+  assert.equal(d.walkMeters, 4000)
+  assert.equal(d.slackMinutes, 17 * 60 - (11 * 60 + 26 + 25))
+})
+test('公共交通の推定区間のあとは「推定」になり、調べた時刻を入れると推定でなくなる', async () => {
+  fakeFetch(); place('far', 20); place('far2', 21)
+  const run = (transitIn?: { depart?: string; arrive: string }) => scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop('far', 60, { transitIn }), stop('far2')])]))
+  const est = (await run()).days[0]
+  assert.equal(est.legs[0].mode, 'train')
+  assert.equal(est.stops[1].approx, true)
+  const fixed = (await run({ depart: '09:10', arrive: '10:00' })).days[0]
+  assert.deepEqual([fixed.stops[0].arrive, fixed.stops[0].approx, fixed.stops[1].approx], ['10:00', false, false])
+})
+test('間に合わない便は破綻にする（発車だけでなく、到着だけを入れたときも）', async () => {
+  fakeFetch(); place('n', 1); place('far', 20)
+  const run = (transitIn: { depart?: string; arrive: string }) => scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop('n'), stop('far', 60, { transitIn })])]))
+  assert.match(texts(await run({ depart: '10:00', arrive: '11:00' })), /間に合わない/)
+  assert.match(texts(await run({ arrive: '09:30' })), /間に合わない/)
+  assert.doesNotMatch(texts(await run({ depart: '10:20', arrive: '11:00' })), /間に合わない/)
+})
+test('日付をまたぐ便：発車23:50→到着00:20 は翌日の到着として計算する', async () => {
+  fakeFetch(); place('n', 1); place('far', 20)
+  const run = async (startTime: string, transitIn: { depart?: string; arrive: string }) => scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop('n'), stop('far', 60, { transitIn })], { startTime, endTime: '23:30' })]))
+  const a = await run('22:00', { depart: '23:50', arrive: '00:20' })
+  assert.equal(a.days[0].stops[1].arrive, '24:20')
+  assert.ok(a.days[0].slackMinutes < 0)
+  // 前の予定が24時を過ぎてから終わり、0時台の便に乗る
+  const b = await run('23:10', { depart: '00:40', arrive: '01:10' })
+  assert.equal(b.days[0].stops[1].arrive, '25:10')
+  assert.doesNotMatch(texts(b), /間に合わない/)
+})
+test('経路が見つからない区間を、黙って0分にしない', async () => {
+  fakeFetch(url => url.includes('routes.googleapis.com') ? { body: {} } : null); place('isl', 33)
+  const r = await scheduleAndValidate(settings, conditions({ mode: 'car' }), plan([day('2027-02-06', [stop('isl')])]))
+  assert.match(texts(r), /経路が見つからない/)
+  assert.equal(r.status, 'conflict')
+})
+test('同じ場所が2回入っていたら、計算し直しても破綻として残る', async () => {
+  fakeFetch(); place('a', 1); place('h', 1.5)
+  const p = plan([day('2027-02-06', [stop('a')], { lodging: stop('h', 0, { kind: 'lodging' }) }), day('2027-02-07', [stop('a')])])
+  const r = await scheduleAndValidate(settings, conditions(), p)
+  assert.match(texts(r), /1日目と2日目に「場所a」が重複/)
+})
+test('検証：終了時刻・乗り遅れの余裕・ペース・必須・宿なし・長い移動', async () => {
+  fakeFetch(); 'abcdefg'.split('').forEach((x, i) => place(x, 1 + i * 0.1)); place('vfar', 100)
+  const c = conditions({ wishes: [{ id: 'w', priority: 'must', text: '城', placeId: 'zz' }, { id: 'v', priority: 'want', text: 'a', placeId: 'a' }] })
+  const r = await scheduleAndValidate(settings, c, plan([day('2027-02-06', 'abcdef'.split('').map(x => stop(x, 30))), day('2027-02-07', [stop('g', 445)])]))
+  assert.match(texts(r), /1日目：立ち寄り6か所/)
+  assert.match(texts(r), /1日目：宿が決まっていない/)
+  assert.match(texts(r), /必須「城」が入っていない/)
+  assert.match(texts(r), /乗り遅れの余裕がない|分遅い/)
+  assert.deepEqual(r.wishHits, { w: false, v: true })
+  const long = await scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop('vfar')])]))
+  assert.match(texts(long), /1回の移動が270分/)
+})
+test('2日目は前の日の宿から出発する', async () => {
+  fakeFetch(); place('a', 1); place('b', 2); place('h', 1.5)
+  const r = await scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop('a')], { lodging: stop('h', 0, { kind: 'lodging' }) }), day('2027-02-07', [stop('b')])]))
+  assert.equal(r.days[1].startPoint.label, '場所h')
+  assert.equal(r.days[1].legs[0].meters, 500)
+})
+test('調べた便の時刻：前後の場所が変わった区間だけ捨てる', () => {
+  const t = { depart: '10:00', arrive: '10:30' }
+  const lodging = (id: string) => stop(id, 0, { kind: 'lodging', transitIn: t })
+  const s = (id: string) => stop(id, 60, { transitIn: t })
+  const before = [day('2027-02-06', [s('a'), s('b'), s('c')], { lodging: lodging('h') }), day('2027-02-07', [s('d'), s('e')], { returnTransit: t })]
+  const kept = (after: typeof before) => after.map((_, i) => { const d = dropStaleTransit(before, after, i); return [...d.stops, ...(d.lodging ? [d.lodging] : [])].map(x => (x.transitIn ? x.placeId : '-')).join('') + (d.returnTransit ? '>' : '') })
+  assert.deepEqual(kept(before), ['abch', 'de>'])
+  assert.deepEqual(kept([{ ...before[0], stops: [s('a'), s('c'), s('b')] }, before[1]]), ['a---', 'de>'])
+  assert.deepEqual(kept([{ ...before[0], stops: [s('a'), s('x'), s('c')] }, before[1]]), ['a--h', 'de>'])
+  assert.deepEqual(kept([{ ...before[0], lodging: lodging('k') }, before[1]]), ['abc-', '-e>'])
+  assert.deepEqual(kept([before[0], { ...before[1], stops: [s('d')] }]), ['abch', 'd'])
+})

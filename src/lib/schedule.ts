@@ -57,8 +57,13 @@ async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: 
 /** 区間を進める。使用者が乗換案内で調べた時刻があればそれを使い、推定区間のあとは「頃」扱いにする */
 function advance(t: number, approx: boolean, leg: Leg, fixed?: { depart?: string; arrive: string }) {
   if (fixed) {
-    const dep = fixed.depart ? toMin(fixed.depart) : null
-    return { t: toMin(fixed.arrive), approx: false, missed: dep !== null && !approx && dep < t ? fromMin(dep) : null }
+    // 入力は「HH:mm」だけなので、前の予定より12時間以上前の時刻は翌日のものとみなす（23時台のあとの0時台の便など）
+    const near = (m: number) => { while (t - m > 12 * 60) m += 24 * 60; return m }
+    const dep = fixed.depart ? near(toMin(fixed.depart)) : null
+    let arr = dep === null ? near(toMin(fixed.arrive)) : toMin(fixed.arrive)
+    while (dep !== null && arr < dep) arr += 24 * 60 // 発車23:50→到着00:20
+    const missed = approx || (dep ?? arr) >= t ? null : `${showTime(fromMin(dep ?? arr))}${dep === null ? '着' : '発'}`
+    return { t: arr, approx: false, missed }
   }
   return { t: t + leg.minutes, approx: approx || !!leg.estimated, missed: null }
 }
@@ -113,7 +118,7 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     for (const st of d.stops) {
       const live = peek(st.placeId)
       const r = checkOpen(live?.periods, dow(d.date), toMin(st.arrive!), toMin(st.depart!))
-      if (!r.ok) issues.push({ dayIndex: i, stopId: st.id, kind: 'closed', text: `${i + 1}日目「${nameOf(st)}」：${r.reason}（${st.arrive}〜${st.depart}${st.approx ? '、時刻は推定' : ''}）` })
+      if (!r.ok) issues.push({ dayIndex: i, stopId: st.id, kind: 'closed', text: `${i + 1}日目「${nameOf(st)}」：${r.reason}（${showTime(st.arrive)}〜${showTime(st.depart)}${st.approx ? '、時刻は推定' : ''}）` })
     }
     if (d.slackMinutes < 0) {
       const what = d.lodging ? `宿に着くのが${CHECKIN_BY}（または終了予定）より` : `終了予定${d.endTime}を`
@@ -122,6 +127,9 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     // 1日の中の移動が3時間を超える区間は、範囲が離れすぎ（別の日・別の玄関口にすべき）
     const longLegs = [...d.legs, d.lodgingLeg, d.returnLeg].filter((l): l is Leg => !!l && l.minutes > 180)
     if (longLegs.length) issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：1回の移動が${Math.max(...longLegs.map(l => l.minutes))}分かかる区間がある（場所が離れすぎ。同じ日は近い場所でまとめる）` })
+    // 経路が見つからない区間は0分で計算される（船でしか行けない島など）。黙って進めない
+    const noRoute = [...d.legs.map((l, j) => [l, nameOf(d.stops[j])] as const), [d.lodgingLeg, d.lodging && nameOf(d.lodging)] as const, [d.returnLeg, c.origin?.label] as const].filter(([l]) => l && !l.estimated && l.meters === undefined)
+    for (const [, name] of noRoute) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目「${name}」への経路が見つからない（移動時間は0分で計算している。行き方を確かめる）` })
     const visits = d.stops.filter(s => s.kind !== 'meal').length
     if (visits > pace.stops) issues.push({ dayIndex: i, kind: 'pace_count', text: `${i + 1}日目：立ち寄り${visits}か所（${pace.label}の上限${pace.stops}）` })
     if (d.walkMeters / 1000 > pace.walkKm) issues.push({ dayIndex: i, kind: 'pace_walk', text: `${i + 1}日目：歩行${(d.walkMeters / 1000).toFixed(1)}km（${pace.label}の上限${pace.walkKm}km）` })
@@ -134,12 +142,19 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
   })
   for (const m of missed) {
     if (m.stopId === RETURN_ID) {
-      issues.push({ dayIndex: m.dayIndex, kind: 'over_time', text: `${m.dayIndex + 1}日目「${c.origin?.label ?? '玄関口'}」へ向かう便（${m.at}発）に、前の予定が終わってからでは間に合わない` })
+      issues.push({ dayIndex: m.dayIndex, kind: 'over_time', text: `${m.dayIndex + 1}日目「${c.origin?.label ?? '玄関口'}」へ向かう便（${m.at}）に、前の予定が終わってからでは間に合わない` })
       continue
     }
     const st = plan.days[m.dayIndex].stops.find(x => x.id === m.stopId) ?? plan.days[m.dayIndex].lodging
-    issues.push({ dayIndex: m.dayIndex, stopId: m.stopId, kind: 'over_time', text: `${m.dayIndex + 1}日目「${st ? nameOf(st) : ''}」へ向かう便（${m.at}発）に、前の予定が終わってからでは間に合わない` })
+    issues.push({ dayIndex: m.dayIndex, stopId: m.stopId, kind: 'over_time', text: `${m.dayIndex + 1}日目「${st ? nameOf(st) : ''}」へ向かう便（${m.at}）に、前の予定が終わってからでは間に合わない` })
   }
+  // 同じ場所が2回入っていないか（計算し直しても消えないよう、ここで毎回調べる）
+  const seen = new Map<string, number>()
+  plan.days.forEach((d, i) => d.stops.forEach(x => {
+    const j = seen.get(x.placeId)
+    if (j === undefined) seen.set(x.placeId, i)
+    else issues.push({ dayIndex: null, kind: 'other', text: j === i ? `${i + 1}日目に「${nameOf(x)}」が重複` : `${j + 1}日目と${i + 1}日目に「${nameOf(x)}」が重複` })
+  }))
   const ids = new Set(plan.days.flatMap(d => d.stops.map(s => s.placeId)))
   const wishHits: Record<string, boolean> = {}
   for (const w of c.wishes) {
@@ -149,6 +164,23 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     if (w.priority === 'must' && !hit) issues.push({ dayIndex: null, kind: 'missing_must', text: `必須「${w.text}」が入っていない` })
   }
   return { issues, wishHits }
+}
+
+/**
+ * 調べた便の時刻（transitIn・returnTransit）は「前の場所→この場所」の区間のもの。
+ * 並べ替え・入れ替え・宿の変更などで前後の場所が変わった区間の時刻は捨てる（残すと、別の区間の便で計算してしまう）。
+ */
+export function dropStaleTransit(before: Day[], after: Day[], i: number): Day {
+  const start = (days: Day[]) => (i > 0 ? (days[i - 1]?.lodging ?? days[i - 1]?.stops.at(-1))?.placeId ?? '' : '')
+  const pairs = (days: Day[]) => { const ids = [start(days), ...days[i].stops.map(s => s.placeId)]; return { of: (j: number) => `${ids[j]}>${ids[j + 1]}`, all: new Set(ids.slice(1).map((id, j) => `${ids[j]}>${id}`)), last: ids.at(-1)! } }
+  const b = pairs(before), a = pairs(after), d = after[i]
+  const strip = (s: Stop): Stop => ({ ...s, transitIn: undefined })
+  return {
+    ...d,
+    stops: d.stops.map((s, j) => (s.transitIn && !b.all.has(a.of(j)) ? strip(s) : s)),
+    lodging: d.lodging?.transitIn && (b.last !== a.last || before[i].lodging?.placeId !== d.lodging.placeId) ? strip(d.lodging) : d.lodging,
+    returnTransit: b.last === a.last ? d.returnTransit : undefined,
+  }
 }
 
 export async function scheduleAndValidate(s: Settings, c: Conditions, plan: Plan): Promise<Plan> {
