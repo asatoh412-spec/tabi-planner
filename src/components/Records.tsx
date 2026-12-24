@@ -191,7 +191,7 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
       const live = await fetchLive(x.placeId)
       return { name: live?.name, coord: live?.location ?? coordOf(x.stop) }
     }, prefOf, getName)
-    const marks = spotMarks(trip.id, recs, hits, await otherTrips(trip.id, recs, hits, logs, data, getName, seen))
+    const marks = spotMarks(trip.id, recs, hits, await otherTrips(trip.id, recs, hits, logs, data, getName, seen, async id => { const c = (await fetchLive(id))?.location; return c && prefOf(c.lat, c.lng) }))
     const matched = [...new Set(hits.filter(h => marks.some(m => m.id === h.id && m.visited)).map(h => h.name))]
     await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, marks)
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）

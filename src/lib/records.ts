@@ -58,12 +58,12 @@ export function prefStats(data: PrefSpots[], spots: SpotRecord[], prefs: PrefRec
   return out
 }
 
-/** 旅行の記録で行った所と一致した名所。autoDates は、前の記録から自動で付けた日付 */
-export interface SpotHit { id: string; pref: number; date: string; memo?: string; autoDates?: string[] }
+/** 旅行の記録で行った所と一致した名所。autoDates は、前の記録から自動で付けた日付。was は、前の記録で同じ日程のこの場所に行った日 */
+export interface SpotHit { id: string; pref: number; date: string; memo?: string; autoDates?: string[]; was?: string }
 /**
  * 旅行の記録を保存するときに書く名所の印。前にこの旅行から付けた印は外してから付け直す。
  * 手で付けた印と、ほかの旅行の記録から付いた印は変えない（付け替えると、こちらのチェックを外したときに印ごと消える）。
- * 自分の印の日付は、自動で付けたままなら新しい日付にし、手で直してあれば残す（同じ名所の別の1か所に行った日のままなら、変えない）。
+ * 自分の印の日付は、自動で付けたままなら新しい日付にし、手で直してあれば残す（同じ名所に2か所が当たるときは、前にその日付の元になった方に合わせる）。
  * keep は otherTrips の結果（外さずに残す印）
  */
 export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], keep: SpotRecord[] = []): SpotRecord[] {
@@ -74,8 +74,9 @@ export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], k
     const mine = !!cur?.visited && cur.fromTrip === tripId
     if (cur?.visited && !mine) continue
     if (mine && marks.get(h.id)?.visited) continue // 同じ名所に2か所が当たったら、先の方のまま
-    const stay = mine && cur.date && (!h.autoDates?.includes(cur.date) || hits.some(x => x.id === h.id && x.date === cur.date))
-    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: stay ? cur.date : h.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
+    const edited = mine && cur.date && !h.autoDates?.includes(cur.date)
+    const src = (mine && cur.date && hits.find(x => x.id === h.id && x.was === cur.date)) || h
+    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: edited ? cur.date : src.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
   }
   for (const r of keep) if (marks.get(r.id)?.visited === false) marks.set(r.id, r)
   return [...marks.values()]
@@ -114,7 +115,8 @@ export async function tripHits<T extends TripLogItem>(tripId: string, items: T[]
       const hit = p && name ? matchSpot(name, p.spots) : undefined
       if (hit) {
         const mark = recs.find(r => r.id === hit.id && r.visited && r.fromTrip === tripId)
-        hits.push({ id: hit.id, name: hit.name, pref: p!.code, date: dateOf(x), memo: x.memo, autoDates: await autoDates(log, x.placeId, mark, p!.spots, getName) })
+        const was = log?.items.some(i => i.visited && i.placeId === x.placeId && i.day === x.day) ? addDays(log.start, x.day) : undefined
+        hits.push({ id: hit.id, name: hit.name, pref: p!.code, date: dateOf(x), memo: x.memo, was, autoDates: await autoDates(log, x.placeId, mark, p!.spots, getName) })
       }
     }
     out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref })
@@ -124,20 +126,25 @@ export async function tripHits<T extends TripLogItem>(tripId: string, items: T[]
 
 /**
  * この旅行の記録から外れる印のうち、残すもの。ほかの旅行の記録で同じ名所に行っていれば、その旅行の印にする。
+ * 県が入っていない記録（調べられなかった）は、名前が合ったら getPref で県も確かめる。
  * 名前か県が取れず（圏外など）確かめられないときは、消さずにそのまま残す。seen は、この旅行で行った所
  */
-export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotHit[], logs: TripLog[], data: PrefSpots[], getName: GetName, seen: Seen[] = []): Promise<SpotRecord[]> {
+export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotHit[], logs: TripLog[], data: PrefSpots[], getName: GetName, seen: Seen[] = [], getPref: (placeId: string) => Promise<number | undefined> = async () => undefined): Promise<SpotRecord[]> {
   const out: SpotRecord[] = []
   for (const r of recs.filter(r => r.visited && r.fromTrip === tripId && !hits.some(h => h.id === r.id))) {
     const spots = data.find(d => d.code === r.pref)?.spots ?? []
     const isIt = (name: string) => matchSpot(name, spots)?.id === r.id
     let unsure = seen.some(x => (!x.pref || x.pref === r.pref) && (!x.name || isIt(x.name)))
     let kept: SpotRecord | undefined
-    for (const l of logs.filter(l => l.tripId !== tripId)) for (const i of l.items) {
-      if (kept || !i.visited || (i.pref && i.pref !== r.pref)) continue // 県が入っていない記録（調べられなかった）は、名前で確かめる
+    const others = logs.filter(l => l.tripId !== tripId).flatMap(l => l.items.filter(i => i.visited && (!i.pref || i.pref === r.pref)).map(i => ({ l, i })))
+    for (const { l, i } of others.sort((a, b) => Number(!a.i.pref) - Number(!b.i.pref))) {
+      if (kept || (unsure && !i.pref)) break // 残すと決まったら、それ以上は調べない（名前の取得に費用がかかる）
       const name = await getName(i.placeId)
-      if (!name) unsure = true
-      else if (isIt(name)) kept = { ...r, date: addDays(l.start, i.day), fromTrip: l.tripId }
+      if (!name) { unsure = true; continue }
+      if (!isIt(name)) continue
+      const code = i.pref ?? await getPref(i.placeId)
+      if (!code) unsure = true
+      else if (code === r.pref) kept = { ...r, date: addDays(l.start, i.day), fromTrip: l.tripId }
     }
     if (kept || unsure) out.push(kept ?? r)
   }

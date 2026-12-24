@@ -45,7 +45,7 @@ test('名所の印：外しても、ほかの旅行で行っていればその�
   const r0 = rec('2:弘前城', { date: '2026-12-10', fromTrip: 'A' })
   const item = (placeId: string, day: number) => ({ placeId, kind: 'sight' as const, day, visited: true, pref: 2 })
   const logs = [log({ tripId: 'A', start: '2026-12-10', items: [item('p1', 0)] }), log({ tripId: 'B', start: '2026-12-20', items: [item('p2', 1)] })]
-  const run = async (name: string | undefined, seen: Seen[] = []) => spotMarks('A', [r0], [], await otherTrips('A', [r0], [], logs, data, async () => name, seen)).map(r => [r.visited, r.date, r.fromTrip])
+  const run = async (name: string | undefined, seen: Seen[] = [], pref?: number) => spotMarks('A', [r0], [], await otherTrips('A', [r0], [], logs, data, async () => name, seen, async () => pref)).map(r => [r.visited, r.date, r.fromTrip])
   assert.deepEqual(await run('弘前城（弘前公園）'), [[true, '2026-12-21', 'B']]) // 場所のIDが違っても、同じ名所なら
   assert.deepEqual(await run('ねぶた'), [[false, '2026-12-10', undefined]])
   assert.deepEqual(await run(undefined), [[true, '2026-12-10', 'A']])
@@ -53,7 +53,9 @@ test('名所の印：外しても、ほかの旅行で行っていればその�
   assert.deepEqual(await run('ねぶた', [{ name: '弘前城' }]), [[true, '2026-12-10', 'A']]) // 名前は取れて、県が取れない
   assert.deepEqual(await run('ねぶた', [{ name: 'ねぶた' }, { name: 'ねぶた', pref: 2 }, { pref: 1 }]), [[false, '2026-12-10', undefined]]) // 別の所と分かっている
   logs[1].items[0] = { ...logs[1].items[0], pref: undefined } // ほかの旅行の記録に県が入っていない
-  assert.deepEqual(await run('弘前城'), [[true, '2026-12-21', 'B']])
+  assert.deepEqual(await run('弘前城', [], 2), [[true, '2026-12-21', 'B']])
+  assert.deepEqual(await run('弘前城', [], 20), [[false, '2026-12-10', undefined]]) // 別の県の、似た名前の所
+  assert.deepEqual(await run('弘前城'), [[true, '2026-12-10', 'A']]) // 県を確かめられない
   assert.deepEqual(await run('ねぶた'), [[false, '2026-12-10', undefined]])
   assert.deepEqual(await run(undefined), [[true, '2026-12-10', 'A']])
   logs[1].items[0].pref = 1
@@ -62,7 +64,7 @@ test('名所の印：外しても、ほかの旅行で行っていればその�
 })
 test('記録の保存：同じ名所に当たる2か所の片方を外したら日付を合わせ、手で直した日付は残す。県や名前が取れなくても印を外さない', async () => {
   const names: Record<string, string> = { k1: '弘前城公園', k2: '弘前城', k3: 'ねぶた' }
-  const days = ['2026-12-10', '2026-12-11', '2026-12-12']
+  let days = ['2026-12-10', '2026-12-11', '2026-12-12']
   type S = { recs: SpotRecord[]; log?: TripLog }
   const save = async (s: S, went: boolean[], o: { pref?: number; name?: boolean } = { pref: 2 }): Promise<S> => {
     const getName = async (id: string) => (o.name === false ? undefined : names[id])
@@ -83,4 +85,8 @@ test('記録の保存：同じ名所に当たる2か所の片方を外したら�
   assert.deepEqual(castle(await save(hand, [true, false, false], {})), [true, '2026-12-01']) // 県だけ取れない
   assert.deepEqual(castle(await save(hand, [true, false, false], { pref: 2, name: false })), [true, '2026-12-01']) // 名前だけ取れない
   assert.deepEqual(castle(await save(hand, [false, false, true], {})), [false, '2026-12-01']) // 行ったのは別の名所
+  const second = await save(await save({ recs: [] }, [true, false, false]), [true, true, false]) // 印は1日目の日付のまま
+  assert.deepEqual([castle(both), castle(second)], [[true, days[1]], [true, days[0]]])
+  days = ['2026-12-09', '2026-12-10', '2026-12-11'] // 旅行を1日早めた
+  assert.deepEqual([castle(await save(both, [true, true, false])), castle(await save(second, [true, true, false]))], [[true, days[1]], [true, days[0]]])
 })
