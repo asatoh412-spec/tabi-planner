@@ -110,15 +110,17 @@
 
 ## 5. 構成
 
-- Vite 5 + React 18 + TypeScript、Leaflet（国土地理院地図）、Google Maps JavaScript API（オンラインの地図）、idb（IndexedDB）、vite-plugin-pwa（Workbox）
+- Vite 5 + React 18 + TypeScript、Google Maps JavaScript API（地図）、idb（IndexedDB）、手書きの Service Worker（public/sw.js）
 - `src/types.ts`：データ構造（設計案の「データ構造」節に対応）
 - `src/api/clients.ts`：各API呼び出し
 - `src/lib/generate.ts`：候補集め・組み立て・組み直し・1日だけ作り直し・組み合わせ・見頃・公式情報・宿・費用計
 - `src/lib/schedule.ts`：移動時間と時刻の計算、検証（営業時間・終了時刻・ペース・必須）
 - `src/lib/hours.ts`：Places の periods による営業時間判定
 - `src/lib/live.ts`：Google 由来情報のメモリ上キャッシュ（保存しない）
-- `src/lib/tiles.ts`：国土地理院タイルの範囲計算と保存
-- `src/components/`：画面（旅行一覧・条件入力・生成中・旅行（案・比較・調整）・旅行中・範囲・設定）
+- `src/lib/geo.ts`：距離・玄関口の自動選択・家⇄玄関口の所要時間
+- `src/lib/records.ts`・`src/data/`：旅の記録の集計、同梱の名所リストと日本地図
+- `tests/`：計算の部分のテスト（`npm test`。依存は足さず Vite と node:test で動かす。本物のAPIは呼ばない）
+- `src/components/`：画面（条件入力・生成中・旅行（案・比較・調整）・記録・設定。旅行一覧は `src/App.tsx`。`AreaPicker.tsx` はどこからも開けない）
 
 ## 6. 作業上の決まり（使用者の希望）
 
@@ -191,3 +193,7 @@
 
 - lint のエラー（印刷の表の全角空白）を直した（表示は同じ）／誤って入っていた画面の写真フォルダー `undefined/` を消した。詳細は AUTO_IMPROVE.md の「4回目」。
 - 2026-12-20（5回目、ローカルの work2 ブランチ）：最終日の帰りの区間の「調べた時刻を入れる」が反映されなかったのを直した（2026-12-20 に決まった。`Day.returnTransit` に保存して計算に使い、印刷の表にも出す。古い保存はそのまま推定）。詳細は AUTO_IMPROVE.md の「5回目」。
+
+## 2026-12-24 自動改修（6回目）
+
+- 偽のAPI応答とブラウザーで全画面を操作し、再現した不具合を直した：作成の失敗・キー未設定・再読み込みで入力やできた案が消える／公式情報の取得中の採用が消える・消した旅行が戻る／便の時刻の日付またぎと、並べ替え・入れ替え後の古い便の残り／印刷で2日目以降の名前が「名称を取得中」になる、など。計算の部分のテスト（`npm test`）を足した。詳細・判断が要る点は AUTO_IMPROVE.md の「6回目」。
