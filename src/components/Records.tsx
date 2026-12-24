@@ -27,14 +27,15 @@ export default function Records() {
 
   if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={() => setPref(null)} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
   const trip = logTrip ? trips.find(t => t.id === logTrip) : undefined
-  if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} recs={spots} onBack={() => setLogTrip(null)} onSaved={async () => { await reload(); setLogTrip(null) }} />
+  if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} recs={spots} onBack={() => setLogTrip(null)} onSaved={reload} />
 
   const all = [...stats.values()]
   const total = all.reduce((a, s) => a + s.total, 0), visited = all.reduce((a, s) => a + s.visited, 0)
   const points = all.reduce((a, s) => a + LEVEL_POINTS[s.level], 0)
   const fill = (code: number) => { const s = stats.get(code); return !s ? LEVEL_COLORS[0] : mode === 'rate' ? rateColor(s.rate) : LEVEL_COLORS[s.level] }
-  const done = trips.filter(t => (t.plans.find(p => p.id === t.adoptedPlanId) ?? t.plans[0])?.days[0]?.date <= today())
-    .sort((a, b) => (b.conditions.start ?? '').localeCompare(a.conditions.start ?? ''))
+  // 日付を入れずに作った旅行もあるので、日付は条件ではなく予定から取る
+  const daysOf = (t: Trip) => (t.plans.find(p => p.id === t.adoptedPlanId) ?? t.plans[0])?.days ?? []
+  const done = trips.filter(t => daysOf(t)[0]?.date <= today()).sort((a, b) => daysOf(b)[0].date.localeCompare(daysOf(a)[0].date))
 
   return (
     <section className="page records">
@@ -79,7 +80,7 @@ export default function Records() {
         {done.map(t => {
           const l = logs.find(x => x.tripId === t.id)
           return <li key={t.id}>
-            <span><b>{t.name}</b><br /><small className="note">{t.conditions.start?.slice(0, 10)}〜{t.conditions.end?.slice(0, 10)}{l ? `・記録済み（${l.items.filter(i => i.visited).length}か所）` : '・未記録'}</small></span>
+            <span><b>{t.name}</b><br /><small className="note">{daysOf(t)[0].date}〜{daysOf(t).at(-1)!.date}{l ? `・記録済み（${l.items.filter(i => i.visited).length}か所）` : '・未記録'}</small></span>
             <button className={l ? '' : 'primary'} style={{ marginLeft: 'auto' }} onClick={() => setLogTrip(t.id)}>{l ? '直す' : '記録する'}</button>
           </li>
         })}
@@ -164,7 +165,7 @@ function PrefDetail({ p, stat, recs, rec, logs, onBack, onChange, onLocal }: { p
 }
 
 /** 旅行のあとに、採用した案の立ち寄り先と宿から、実際に行った所にチェックを付ける */
-function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; data: PrefSpots[]; log?: TripLog; recs: SpotRecord[]; onBack: () => void; onSaved: () => void }) {
+function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; data: PrefSpots[]; log?: TripLog; recs: SpotRecord[]; onBack: () => void; onSaved: () => Promise<void> }) {
   const plan = trip.plans.find(p => p.id === trip.adoptedPlanId) ?? trip.plans[0]
   const base: (TripLogItem & { stop: Stop })[] = plan.days.flatMap((d, di) => [...d.stops, ...(d.lodging ? [d.lodging] : [])].map(stop => {
     const old = log?.items.find(i => i.placeId === stop.placeId && i.day === di)
@@ -175,10 +176,11 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
   const [extra, setExtra] = useState(log?.extraPrefs ?? [])
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  const [saved, setSaved] = useState(false)
   const upd = (i: number, patch: Partial<TripLogItem>) => setItems(items.map((x, j) => (j === i ? { ...x, ...patch } : x)))
 
   async function save() {
-    setBusy(true); setMsg('行った場所の県を調べています…')
+    setBusy(true); setSaved(false); setMsg('行った場所の県を調べています…')
     const out: TripLogItem[] = []
     const matched: string[] = []
     // この旅行の記録から付けた名所のチェックは、いったん外してから付け直す
@@ -205,9 +207,12 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
       out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref })
     }
     await saveTripLog({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() })
+    await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）
     setBusy(false)
-    setMsg(matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '')
-    if (!matched.length) onSaved()
+    const noPref = out.filter(x => x.visited && !x.pref).length
+    if (!matched.length && !noPref) { onBack(); return }
+    setSaved(true)
+    setMsg([matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : ''].filter(Boolean).join('。'))
   }
 
   return (
@@ -230,7 +235,7 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
       <label>旅行全体のメモ<textarea rows={3} value={memo} onChange={e => setMemo(e.target.value)} placeholder="良かったこと、次に生かすこと" /></label>
       <div className="row">
         <button className="primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '記録を保存'}</button>
-        {msg && !busy && msg.startsWith('名所') && <button onClick={onSaved}>地図に戻る</button>}
+        {saved && <button onClick={onBack}>地図に戻る</button>}
       </div>
       {msg && <p className="note">{msg}</p>}
     </section>

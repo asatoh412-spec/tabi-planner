@@ -34,9 +34,12 @@ export interface MapRoute { color: string; days: Day[] }
 export function GoogleRouteMap({ routes, height = 320 }: { routes: MapRoute[]; height?: number }) {
   const div = useRef<HTMLDivElement>(null)
   const [err, setErr] = useState('')
+  const [online, setOnline] = useState(navigator.onLine)
+  useEffect(() => { const f = () => setOnline(navigator.onLine); addEventListener('online', f); addEventListener('offline', f); return () => { removeEventListener('online', f); removeEventListener('offline', f) } }, [])
   useEffect(() => {
     let cancelled = false
     const overlays: { setMap(m: google.maps.Map | null): void }[] = []
+    setErr(mapsAuthError) // 前の失敗（オフラインなど）の表示を残さない
     ;(async () => {
       if (!navigator.onLine) { setErr('オフラインのためGoogle地図は表示できません（圏外に備える場合は、予定の「その他の操作」→「印刷・PDFで保存」で控えを作っておいてください）'); return }
       const s = await getSettings()
@@ -64,7 +67,7 @@ export function GoogleRouteMap({ routes, height = 320 }: { routes: MapRoute[]; h
       if (!bounds.isEmpty()) map.fitBounds(bounds, 32)
     })()
     return () => { cancelled = true; overlays.forEach(o => o.setMap(null)) }
-  }, [routes])
+  }, [routes, online])
   useEffect(() => { const f = () => setErr(mapsAuthError); addEventListener('gmaps-auth-failure', f); if (mapsAuthError) f(); return () => removeEventListener('gmaps-auth-failure', f) }, [])
-  return err ? <p className="note map-err">{err}</p> : <div ref={div} className="map" style={{ height }} />
+  return <>{err && <p className="note map-err">{err}</p>}<div ref={div} className="map" style={{ height, display: err ? 'none' : undefined }} /></>
 }

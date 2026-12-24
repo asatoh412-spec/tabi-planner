@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { placeDetails, type Candidate } from '../api/clients'
-import { getSettings } from '../db'
+import { currentGoogleKey, getSettings } from '../db'
 
 // Google由来の情報はここ（メモリ）にだけ置く。ページを閉じれば消える。
 const cache = new Map<string, Candidate>()
@@ -9,9 +9,8 @@ const pending = new Map<string, Promise<Candidate | null>>()
 export const remember = (c: Candidate) => cache.set(c.id, c)
 
 /** 写真のURLを作るためのキー（設定から読む） */
-let gkey = ''
-getSettings().then(s => { gkey = s.googleKey }).catch(() => {})
-export const googleKey = () => gkey
+getSettings().catch(() => {})
+export const googleKey = () => currentGoogleKey
 export const peek = (id: string) => cache.get(id)
 
 export function fetchLive(id: string): Promise<Candidate | null> {

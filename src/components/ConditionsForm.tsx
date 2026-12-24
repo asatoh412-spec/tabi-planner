@@ -3,6 +3,8 @@ import DestinationPicker from './DestinationPicker'
 import { deletePreset, getSettings, listAreas, listPresets, newId, savePreset } from '../db'
 import { gsiGeocode, placesLocate } from '../api/clients'
 import { autoGateway, distanceKm } from '../lib/geo'
+import { timeProblem } from '../lib/generate'
+import { isEnter } from '../lib/key'
 import { PACE_LIMITS } from '../lib/schedule'
 import { emptyConditions, normalizeConditions, type Conditions, type MapArea, type Mode, type Pace, type Preset, type Priority, type Wish } from '../types'
 
@@ -56,17 +58,20 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   const [times, setTimes] = useState({ leave: '07:00', ret: '21:00', home: false })
   useEffect(() => { getSettings().then(st => setTimes({ leave: st.leaveTime ?? '07:00', ret: st.returnTime ?? '21:00', home: !!st.home && (st.homeTravelBasis ?? true) })) }, [])
 
-  /** 日付だけ選べば、時刻はいつもの時刻（家を基準）か、家が未設定なら玄関口10時着・17時発にする */
+  /** 日付だけ選べば、時刻はいつもの時刻（家を基準）か、家が未設定なら玄関口10時着・17時発にする。決めてある時刻は、日付を変えても残す */
   function setDates(d1: string, d2: string) {
     if (!d1) return
     const end = d2 < d1 ? d1 : d2
     const home = (c.startBasis ?? (times.home ? 'home' : 'gateway')) === 'home'
     upd({
-      start: `${d1}T${c.start && timeDetail ? c.start.slice(11, 16) : home ? times.leave : '10:00'}`,
-      end: `${end}T${c.end && timeDetail ? c.end.slice(11, 16) : home ? times.ret : '17:00'}`,
+      start: `${d1}T${c.start ? c.start.slice(11, 16) : home ? times.leave : '10:00'}`,
+      end: `${end}T${c.end ? c.end.slice(11, 16) : home ? times.ret : '17:00'}`,
       startBasis: home ? 'home' : 'gateway', endBasis: home ? 'home' : 'gateway',
     })
   }
+
+  const usualTime = c.start?.slice(11, 16) === (c.startBasis === 'home' ? times.leave : '10:00') && c.end?.slice(11, 16) === (c.endBasis === 'home' ? times.ret : '17:00')
+  const problem = timeProblem(c, c.homeTravelMin ?? c.homeTravelEst ?? 0)
 
   // 行き先が決まったら、玄関口（近くの駅）を自動で選ぶ。手で選んだ玄関口は変えない
   useEffect(() => {
@@ -82,6 +87,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
 
   async function findOrigin() {
     setOriginMsg(''); setOriginCands([])
+    if (!originQ.trim()) return
     const area = areas.find(a => c.areaIds.includes(a.id))
     if (!area) { setOriginMsg('先に範囲を選んでください（近い候補を優先するため）'); return }
     const out: OriginCand[] = []
@@ -138,7 +144,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
 
         <DestinationPicker areaIds={c.areaIds} onChange={ids => upd({ areaIds: ids })} />
       {c.origin && !gwEdit
-        ? <p>玄関口：<b>{c.origin.label}</b>{gwBusy ? <span className="note">（選び直しています…）</span> : c.originAuto && <span className="note">（行き先から自動で選びました）</span>} <button className="link small" onClick={() => setGwEdit(true)}>変える</button></p>
+        ? <p>玄関口：<b>{c.origin.label}</b>{gwBusy ? <span className="note">（選び直しています…）</span> : c.originAuto && <span className="note">（行き先から自動で選びました）</span>} <button className="link small" onClick={() => { setOriginMsg(''); setGwEdit(true) }}>変える</button></p>
         : <><label>現地の玄関口（初日に着き、最終日に出る駅・空港など）</label>
       <div className="row">
         <input value={originQ} onChange={e => setOriginQ(e.target.value)} placeholder="例：田沢湖駅、弘前市表町1-1" />
@@ -146,17 +152,19 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
       </div>
       {originCands.length > 0 && <ul className="list">{originCands.map((x, i) => <li key={i}><button className="link" onClick={() => pickOrigin(x)}>{x.title}</button><span className="note">{x.sub}・中心から{x.km!.toFixed(1)}km</span></li>)}</ul>}
       {originCands.some(x => x.source === 'google') && <p className="note">候補の一部の情報：Google Maps</p>}
-      {originMsg && <p className="note">{originMsg}</p>}</>}
+      </>}
+      {originMsg && <p className="note">{originMsg}</p>}
 
       </>}
 
       {step === 1 && <>
         <h1>いつ、どう回りますか</h1>
+      {problem && <p className="err">{problem}</p>}
       <div className="grid2">
         <label>出発日<input type="date" value={c.start?.slice(0, 10) ?? ''} onChange={e => setDates(e.target.value, c.end?.slice(0, 10) || e.target.value)} /></label>
         <label>帰る日<input type="date" value={c.end?.slice(0, 10) ?? ''} onChange={e => setDates(c.start?.slice(0, 10) || e.target.value, e.target.value)} /></label>
       </div>
-      {c.start && !timeDetail && <p className="note">{c.startBasis === 'home' ? `家を出る ${c.start.slice(11, 16)}` : `玄関口に着く ${c.start.slice(11, 16)}`}・{c.end ? (c.endBasis === 'home' ? `家に着く ${c.end.slice(11, 16)}` : `玄関口を出る ${c.end.slice(11, 16)}`) : ''}（いつもの時刻） <button className="link small" onClick={() => setTimeDetail(true)}>時刻を細かく指定</button></p>}
+      {c.start && !timeDetail && <p className="note">{c.startBasis === 'home' ? `家を出る ${c.start.slice(11, 16)}` : `玄関口に着く ${c.start.slice(11, 16)}`}・{c.end ? (c.endBasis === 'home' ? `家に着く ${c.end.slice(11, 16)}` : `玄関口を出る ${c.end.slice(11, 16)}`) : ''}{usualTime ? '（いつもの時刻）' : ''} <button className="link small" onClick={() => setTimeDetail(true)}>時刻を細かく指定</button></p>}
       {(timeDetail || !c.start) && <><div className="grid2">
         <div>
           <div className="seg small">
@@ -173,13 +181,13 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
           <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => upd({ end: str(e.target.value) })} /></label>
         </div>
       </div>
-      {(c.startBasis === 'home' || c.endBasis === 'home') && <label>家⇄玄関口の片道の所要時間（分）<input type="number" min={0} value={c.homeTravelMin ?? ''} onChange={e => upd({ homeTravelMin: e.target.value ? Number(e.target.value) : null, homeTravelEst: null })} placeholder="空欄なら目安を自動で調べます" /></label>}
+      {(c.startBasis === 'home' || c.endBasis === 'home') && <label>家⇄玄関口の片道の所要時間（分）<input type="number" min={0} value={c.homeTravelMin ?? ''} onChange={e => upd({ homeTravelMin: Math.round(Number(e.target.value)) > 0 ? Math.round(Number(e.target.value)) : null, homeTravelEst: null })} placeholder="空欄なら目安を自動で調べます" /></label>}
       <p className="note">往復の電車・飛行機の時刻はアプリでは推測しません。家の時刻を基準にした場合、家⇄玄関口の所要時間は自動で目安を調べます。</p></>}
 
         <h2>移動とペース</h2>
       <div className="seg">
         {([['train', '電車中心'], ['car', '車'], ['walk_transit', '徒歩＋公共交通']] as [Mode, string][]).map(([v, l]) =>
-          <button key={v} className={c.mode === v ? 'on' : ''} onClick={() => upd({ mode: c.mode === v ? null : v })}>{l}</button>)}
+          <button key={v} className={c.mode === v ? 'on' : ''} onClick={() => { const m = c.mode === v ? null : v; upd({ mode: m, ...((m === 'car') !== (c.mode === 'car') ? { homeTravelEst: null, homeTravelSource: null } : {}) }) }}>{l}</button>)}
       </div>
       {c.mode !== 'car' && <label className="check"><input type="checkbox" checked={!!c.plane} onChange={e => upd({ plane: e.target.checked, homeTravelEst: null })} />行き帰りに飛行機も使う（家から遠い行き先なら空港を玄関口にします）</label>}
       <div className="seg">
@@ -188,7 +196,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
       </div>
 
         {c.home && !homeEdit ? <p className="note">自宅：{c.home} <button className="link small" onClick={() => setHomeEdit(true)}>変える</button></p> : <>
-      <label>自宅（往復の乗換案内に使います）<input value={c.home ?? ''} onChange={e => { const h = str(e.target.value); upd({ home: h, ...(h && !timeDetail && c.startBasis !== 'home' ? { startBasis: 'home', endBasis: 'home', ...(c.start ? { start: `${c.start.slice(0, 10)}T${times.leave}` } : {}), ...(c.end ? { end: `${c.end.slice(0, 10)}T${times.ret}` } : {}) } : {}) }) }} placeholder="例：中野駅" /></label>
+      <label>自宅（往復の乗換案内に使います）<input value={c.home ?? ''} onChange={e => { const h = str(e.target.value); upd({ home: h, homeTravelEst: null, homeTravelSource: null, ...(h && !timeDetail && c.startBasis !== 'home' ? { startBasis: 'home', endBasis: 'home', ...(c.start ? { start: `${c.start.slice(0, 10)}T${times.leave}` } : {}), ...(c.end ? { end: `${c.end.slice(0, 10)}T${times.ret}` } : {}) } : {}) }) }} placeholder="例：中野駅" /></label>
         </>}
       </>}
 
@@ -200,7 +208,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         {PRI.map(p => <button key={p.v} className={wishPri === p.v ? 'on' : ''} onClick={() => setWishPri(p.v)}>{p.label}</button>)}
       </div>
       <div className="row">
-        <input value={wishText} onChange={e => setWishText(e.target.value)} onKeyDown={e => e.key === 'Enter' && addWish()}
+        <input value={wishText} onChange={e => setWishText(e.target.value)} onKeyDown={e => isEnter(e) && addWish()}
           placeholder={wishPri === 'auto' ? '例：焼き物の窯元、地酒の飲める店' : wishPri === 'exclude' ? '例：テーマパーク' : '例：弘前城'} />
         <button onClick={addWish}>追加</button>
       </div>
@@ -220,7 +228,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
       <label>宿の条件<input value={c.lodging ?? ''} onChange={e => upd({ lodging: str(e.target.value) })} placeholder="例：温泉、駅から徒歩10分以内、1泊15,000円まで" /></label>
       <div className="grid2">
         <label>全体の予算感<input value={c.budget ?? ''} onChange={e => upd({ budget: str(e.target.value) })} placeholder="例：5万円" /></label>
-        <label>人数<input type="number" min={1} max={10} value={c.adults ?? ''} onChange={e => upd({ adults: e.target.value ? Number(e.target.value) : null })} placeholder="1" /></label>
+        <label>人数<input type="number" min={1} max={10} value={c.adults ?? ''} onChange={e => upd({ adults: Number(e.target.value) >= 1 ? Math.round(Number(e.target.value)) : null })} placeholder="1" /></label>
       </div>
 
         </details>
@@ -228,6 +236,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
 
       {step === 3 && <>
         <h1>この内容で作ります</h1>
+        {problem && <p className="err">{problem}</p>}
         <dl className="summary">
           <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => setStep(0)}>変える</button></dd>
           <dt>日程</dt><dd>{fmtD(c.start)}〜{fmtD(c.end)}・{c.startBasis === 'home' ? `家を${c.start?.slice(11, 16) ?? ''}に出る` : `玄関口に${c.start?.slice(11, 16) ?? ''}着`}・{c.endBasis === 'home' ? `家に${c.end?.slice(11, 16) ?? ''}着` : `玄関口を${c.end?.slice(11, 16) ?? ''}発`} <button className="link small" onClick={() => setStep(1)}>変える</button></dd>
@@ -250,7 +259,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         {step === 3 && <button onClick={async () => { const n = prompt('この条件の名前'); if (n) { await savePreset({ id: newId(), name: n, conditions: c, savedAt: new Date().toISOString() }); setPresets(await listPresets()) } }}>よく使う条件に保存</button>}
         {step < 3
           ? <button className="primary" disabled={!canNext} onClick={() => setStep(step + 1)}>{step === 0 && !c.areaIds.length ? '行き先を選んでください' : '次へ'}</button>
-          : <button className="primary" disabled={!c.areaIds.length} onClick={() => onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })}>プランを作る</button>}
+          : <button className="primary" disabled={!c.areaIds.length || !!problem} onClick={() => onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })}>プランを作る</button>}
       </div>
     </section>
   )

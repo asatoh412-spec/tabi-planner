@@ -33,11 +33,14 @@ export const defaultSettings: Settings = {
   claudeModel: 'claude-sonnet-5-5', maxRepair: 3,
 }
 
+/** 最後に読み書きした Google のキー（写真のURLを同期的に作るため。設定で入れた直後から使えるように、保存時にも更新する） */
+export let currentGoogleKey = ''
 export async function getSettings(): Promise<Settings> {
-  const s = await (await dbp).get('settings', 'main')
-  return { ...defaultSettings, ...s }
+  const s = { ...defaultSettings, ...await (await dbp).get('settings', 'main') }
+  currentGoogleKey = s.googleKey
+  return s
 }
-export async function saveSettings(s: Settings) { await (await dbp).put('settings', s, 'main') }
+export async function saveSettings(s: Settings) { await (await dbp).put('settings', s, 'main'); currentGoogleKey = s.googleKey }
 
 export async function listAreas() { return (await dbp).getAll('areas') }
 export async function saveArea(a: MapArea) { await (await dbp).put('areas', a) }
@@ -91,9 +94,16 @@ export async function exportRecords() {
 export async function importRecords(x: { spotRecs?: SpotRecord[]; prefRecs?: PrefRecord[]; tripLogs?: TripLog[] }) {
   const db = await dbp
   const tx = db.transaction(['spotRecs', 'prefRecs', 'tripLogs'], 'readwrite')
-  for (const r of x.spotRecs ?? []) await tx.objectStore('spotRecs').put(r)
-  for (const r of x.prefRecs ?? []) await tx.objectStore('prefRecs').put(r)
-  for (const r of x.tripLogs ?? []) await tx.objectStore('tripLogs').put(r)
+  try {
+    for (const r of x.spotRecs ?? []) await tx.objectStore('spotRecs').put(r)
+    for (const r of x.prefRecs ?? []) await tx.objectStore('prefRecs').put(r)
+    for (const r of x.tripLogs ?? []) await tx.objectStore('tripLogs').put(r)
+  } catch (e) {
+    // 途中の1件が壊れていたら全部取り消す（「読み込めませんでした」と出しながら半分だけ入るのを防ぐ）
+    tx.done.catch(() => {})
+    try { tx.abort() } catch { /* もう取り消されている */ }
+    throw e
+  }
   await tx.done
 }
 

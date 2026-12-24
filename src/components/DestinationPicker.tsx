@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getSettings, listAreas, newId, saveArea } from '../db'
 import { gsiGeocode, placesLocate } from '../api/clients'
+import { isEnter } from '../lib/key'
 import type { LatLng, MapArea } from '../types'
 import { loadGoogleMaps, mapsAuthError } from './Maps'
 
@@ -71,10 +72,12 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
     }
   }, [chosen.map(a => `${a.id}:${a.radiusKm}`).join(','), map.current])
 
+  const searching = useRef(false)
   async function search() {
     setMsg('')
     const text = q.trim()
-    if (!text) return
+    if (!text || searching.current) return // 探している間の二重押しで同じ行き先を2つ足さない
+    searching.current = true
     try {
       const s = await getSettings()
       let p: LatLng | undefined
@@ -83,7 +86,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
       if (!p) { setMsg('見つかりませんでした'); return }
       await add(p, text)
       setQ('')
-    } catch (e) { setMsg((e as Error).message) }
+    } catch (e) { setMsg((e as Error).message) } finally { searching.current = false }
   }
 
   async function setRadius(a: MapArea, r: number) { await saveArea({ ...a, radiusKm: r }); setAll(await listAreas()) }
@@ -93,7 +96,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
 
   return <div>
     <div className="row">
-      <input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && search()} placeholder="地名で追加（例：角館、乳頭温泉）" />
+      <input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder="地名で追加（例：角館、乳頭温泉）" />
       <button onClick={search}>追加</button>
     </div>
     {noKey
