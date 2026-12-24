@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { deleteSpotRec, exportRecords, importRecords, listPrefRecs, listSpotRecs, listTripLogs, listTrips, newId, savePrefRec, saveSpotRec, saveTripRecord } from '../db'
 import { MAP_VIEWBOX, PREF_PATHS } from '../data/japanMap'
-import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, matchSpot, prefOf, prefStats, rateColor, spotMarks, otherTrips, autoDates, type PrefStat, type SpotHit } from '../lib/records'
+import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, prefOf, prefStats, rateColor, spotMarks, otherTrips, tripHits, type PrefStat } from '../lib/records'
 import { fetchLive, useLive } from '../lib/live'
 import { coordOf } from '../lib/schedule'
 import { today } from '../lib/time'
@@ -186,26 +186,12 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
     try { await saveAll() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
   }
   async function saveAll() {
-    const out: TripLogItem[] = []
-    const hits: (SpotHit & { name: string })[] = []
-    const lost: (number | undefined)[] = [] // 名前が取れなかった所の県
-    for (const x of items) {
-      let pref = x.pref
-      let name = ''
-      if (x.visited) {
-        const live = await fetchLive(x.placeId)
-        name = live?.name ?? ''
-        const c = live?.location ?? coordOf(x.stop)
-        if (!pref && c) pref = await prefOf(c.lat, c.lng)
-        // 名所リストの同じ名前の場所にも、行った印を付ける
-        const p = data.find(d => d.code === pref)
-        const hit = p && name ? matchSpot(name, p.spots) : undefined
-        if (hit) hits.push({ id: hit.id, name: hit.name, pref: p!.code, date: plan.days[x.day].date, memo: x.memo, autoDates: autoDates(log, x.placeId) })
-        if (!name) lost.push(pref)
-      }
-      out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref })
-    }
-    const marks = spotMarks(trip.id, recs, hits, await otherTrips(trip.id, recs, hits, logs, data, async id => (await fetchLive(id))?.name, lost))
+    const getName = async (id: string) => (await fetchLive(id))?.name
+    const { out, hits, seen } = await tripHits(trip.id, items, x => plan.days[x.day].date, recs, log, data, async x => {
+      const live = await fetchLive(x.placeId)
+      return { name: live?.name, coord: live?.location ?? coordOf(x.stop) }
+    }, prefOf, getName)
+    const marks = spotMarks(trip.id, recs, hits, await otherTrips(trip.id, recs, hits, logs, data, getName, seen))
     const matched = [...new Set(hits.filter(h => marks.some(m => m.id === h.id && m.visited)).map(h => h.name))]
     await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, marks)
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）

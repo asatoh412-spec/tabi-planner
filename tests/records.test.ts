@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates } from '../src/lib/records'
+import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, type Seen } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog } from '../src/types'
 
@@ -45,10 +45,42 @@ test('名所の印：外しても、ほかの旅行で行っていればその�
   const r0 = rec('2:弘前城', { date: '2026-12-10', fromTrip: 'A' })
   const item = (placeId: string, day: number) => ({ placeId, kind: 'sight' as const, day, visited: true, pref: 2 })
   const logs = [log({ tripId: 'A', start: '2026-12-10', items: [item('p1', 0)] }), log({ tripId: 'B', start: '2026-12-20', items: [item('p2', 1)] })]
-  const run = async (name: string | undefined, lost: number[] = []) => spotMarks('A', [r0], [], await otherTrips('A', [r0], [], logs, data, async () => name, lost)).map(r => [r.visited, r.date, r.fromTrip])
+  const run = async (name: string | undefined, seen: Seen[] = []) => spotMarks('A', [r0], [], await otherTrips('A', [r0], [], logs, data, async () => name, seen)).map(r => [r.visited, r.date, r.fromTrip])
   assert.deepEqual(await run('弘前城（弘前公園）'), [[true, '2026-12-21', 'B']]) // 場所のIDが違っても、同じ名所なら
   assert.deepEqual(await run('ねぶた'), [[false, '2026-12-10', undefined]])
   assert.deepEqual(await run(undefined), [[true, '2026-12-10', 'A']])
-  assert.deepEqual(await run('ねぶた', [2]), [[true, '2026-12-10', 'A']])
-  assert.deepEqual(autoDates(logs[1], 'p2'), ['2026-12-21'])
+  assert.deepEqual(await run('ねぶた', [{ pref: 2 }]), [[true, '2026-12-10', 'A']])
+  assert.deepEqual(await run('ねぶた', [{ name: '弘前城' }]), [[true, '2026-12-10', 'A']]) // 名前は取れて、県が取れない
+  assert.deepEqual(await run('ねぶた', [{ name: 'ねぶた' }, { name: 'ねぶた', pref: 2 }, { pref: 1 }]), [[false, '2026-12-10', undefined]]) // 別の所と分かっている
+  logs[1].items[0] = { ...logs[1].items[0], pref: undefined } // ほかの旅行の記録に県が入っていない
+  assert.deepEqual(await run('弘前城'), [[true, '2026-12-21', 'B']])
+  assert.deepEqual(await run('ねぶた'), [[false, '2026-12-10', undefined]])
+  assert.deepEqual(await run(undefined), [[true, '2026-12-10', 'A']])
+  logs[1].items[0].pref = 1
+  assert.deepEqual(await run(undefined), [[false, '2026-12-10', undefined]]) // 別の県と分かっている
+  assert.deepEqual(await autoDates(logs[1], 'p2'), ['2026-12-21'])
+})
+test('記録の保存：同じ名所に当たる2か所の片方を外したら日付を合わせ、手で直した日付は残す。県や名前が取れなくても印を外さない', async () => {
+  const names: Record<string, string> = { k1: '弘前城公園', k2: '弘前城', k3: 'ねぶた' }
+  const days = ['2026-12-10', '2026-12-11', '2026-12-12']
+  type S = { recs: SpotRecord[]; log?: TripLog }
+  const save = async (s: S, went: boolean[], o: { pref?: number; name?: boolean } = { pref: 2 }): Promise<S> => {
+    const getName = async (id: string) => (o.name === false ? undefined : names[id])
+    const items = went.map((visited, day) => ({ placeId: `k${day + 1}`, kind: 'sight' as const, day, visited }))
+    const { out, hits, seen } = await tripHits('A', items, x => days[x.day], s.recs, s.log, data, async x => ({ name: await getName(x.placeId), coord: { lat: 40, lng: 140 } }), async () => o.pref, getName)
+    const marks = spotMarks('A', s.recs, hits, await otherTrips('A', s.recs, hits, [], data, getName, seen))
+    return { recs: [...s.recs.filter(r => !marks.some(m => m.id === r.id)), ...marks], log: log({ tripId: 'A', start: days[0], items: out }) }
+  }
+  const castle = (s: S) => { const r = s.recs.find(r => r.id === '2:弘前城')!; return [r.visited, r.date] }
+  const edit = (s: S, date: string): S => ({ ...s, recs: s.recs.map(r => ({ ...r, date })) })
+  const both = await save({ recs: [] }, [true, true, true])
+  assert.deepEqual(castle(await save(both, [true, true, true])), castle(both)) // 何も変えずに保存し直しても、日付は動かない
+  assert.deepEqual(castle(await save(both, [true, false, true])), [true, days[0]])
+  assert.deepEqual(castle(await save(both, [false, true, true])), [true, days[1]])
+  assert.deepEqual(castle(await save(edit(both, '2026-12-01'), [true, false, true])), [true, '2026-12-01'])
+  assert.deepEqual(castle(await save(edit(both, days[2]), [true, false, true])), [true, days[2]]) // 別の名所に行った日に、手で直した
+  const hand = edit(both, '2026-12-01')
+  assert.deepEqual(castle(await save(hand, [true, false, false], {})), [true, '2026-12-01']) // 県だけ取れない
+  assert.deepEqual(castle(await save(hand, [true, false, false], { pref: 2, name: false })), [true, '2026-12-01']) // 名前だけ取れない
+  assert.deepEqual(castle(await save(hand, [false, false, true], {})), [false, '2026-12-01']) // 行ったのは別の名所
 })

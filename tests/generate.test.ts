@@ -211,3 +211,31 @@ test('夜に着く初日に宿が見つからなくても組み直しを繰り�
   assert.equal(q.days[0].stops[0].placeId, 'near')
   assert.ok(claude(calls) >= 2)
 })
+test('組み直しの判定：立ち寄り先の無い最終日の遅れと、夜に着くのに立ち寄り先を入れた日の遅れは、それだけが残っても組み直す', async () => {
+  const s = (id: string, stayMin: number) => ({ id, stayMin, kind: 'sight' })
+  const run = async (start: string, end: string, km: number, first: object[][], then: object[][], hotel: number) => {
+    let n = 0
+    const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: (n++ ? then : first).map((stops, i) => ({ date: `2027-02-0${6 + i}`, stops })) }) : b.includedType ? { body: { places: [raw(`hh${hotel}`, hotel)] } } : null)
+    const p = await generatePlan({ ...settings, maxRepair: 1 }, conditions({ start, end, origin: { label: '駅', coord: at(km) } }), [area], { all: [place('r1', 501), place('r2', 501.2), place('r3', 520), place('r4', 520.2), place('r5', 500.9)], wishPlace: {} }, 'バランス', new CostMeter(), none)
+    return [calls.filter(x => x.url.includes('anthropic')).length, p.issues.map(x => x.text)]
+  }
+  // 1日目に問題は無く、2日目（立ち寄り先なし）が帰りの時刻に間に合わないだけ
+  const last = [[s('r3', 240), s('r4', 180)], []]
+  assert.deepEqual(await run('2027-02-06T10:00', '2027-02-07T09:40', 500, last, last, 520), [2, ['2日目：終了予定09:40を22分遅い']])
+  // 夜に着く1日目に、立ち寄り先を入れてしまった
+  const ok = [s('r1', 240), s('r2', 180)]
+  assert.equal((await run('2027-02-06T21:30', '2027-02-07T17:00', 500, [[s('r5', 60)], ok], [[], ok], 501))[0], 2)
+})
+test('夜に着く日だけを作り直すときも、宿へ行くだけの日と伝える（固定があれば、それだけ残す）', async () => {
+  place('pin', 1); place('h', 1)
+  const c = conditions({ start: '2027-02-06T21:30', end: '2027-02-07T17:00' })
+  const ask = async (stops: ReturnType<typeof stop>[], i = 0) => {
+    const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: `2027-02-0${6 + i}`, stops: [] }] }) : u.includes('places') ? { body: { places: b.includedType ? [raw('h', 1)] : [raw('pin', 1)] } } : null)
+    const p = plan([day('2027-02-06', stops, { startTime: '21:30', endTime: '19:30' }), day('2027-02-07', [stop('pin')])])
+    await regenerateDay(settings, tripOf(p, c), p, i, [area], new CostMeter(), none)
+    return String((calls.find(x => x.url.includes('anthropic'))!.body.messages as { content: string }[])[0].content).match(/この日（(.*)、出発地点/)?.[1]
+  }
+  assert.equal(await ask([]), '2027-02-06 21:30着（宿へ行くだけの日。stops は空にする）')
+  assert.equal(await ask([stop('pin', 60, { pinned: true })]), '2027-02-06 21:30着（宿へ行くだけの日。stops は固定した場所だけにする）')
+  assert.equal(await ask([], 1), '2027-02-07 09:00〜17:00')
+})

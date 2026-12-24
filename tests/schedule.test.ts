@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dropStaleTransit, scheduleAndValidate } from '../src/lib/schedule'
+import { dropStaleTransit, legMin, scheduleAndValidate, showsLeg } from '../src/lib/schedule'
 import { conditions, day, fakeFetch, place, plan, settings, stop } from './helpers'
 
 const texts = (p: { issues: { text: string }[] }) => p.issues.map(x => x.text).join('\n')
@@ -58,6 +58,11 @@ test('公共交通：徒歩も車も経路が無い区間に、根拠のない�
   const p2 = await scheduleAndValidate(settings, c, plan([day('2027-02-06', [stop('z', 60, { transitIn: { depart: '09:10', arrive: '10:00' } })], { returnTransit: { depart: '15:00', arrive: '16:20' } })]))
   assert.equal(p2.days[0].stops[0].arrive, '10:00')
   assert.equal(p2.issues.filter(x => /経路が見つからない/.test(x.text)).length, 0)
+})
+test('区間の表示：時間が分からない区間を隠さず、調べた便があれば「不明」と並べない', () => {
+  const lost = { mode: 'train' as const, minutes: 0 }, t = { depart: '09:10', arrive: '10:00' }
+  assert.deepEqual([showsLeg({ mode: 'car', minutes: 0 }), showsLeg({ mode: 'walk', minutes: 0, meters: 0 }), showsLeg({ mode: 'car', minutes: 5, meters: 900 }), showsLeg(lost)], [true, false, true, true])
+  assert.deepEqual([legMin(lost), legMin(lost, t), legMin({ mode: 'car', minutes: 0 }, t), legMin({ mode: 'train', minutes: 88, estimated: true }, t)], ['時間は不明', '', '時間は不明', '約88分'])
 })
 test('同じ場所が2回入っていたら、計算し直しても破綻として残る', async () => {
   fakeFetch(); place('a', 1); place('h', 1.5)

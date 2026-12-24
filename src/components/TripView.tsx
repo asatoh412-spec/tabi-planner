@@ -6,7 +6,7 @@ import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchO
 import { fetchLive, googleKey, peek, remember, useLive } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
-import { CHECKIN_BY, PACE_LIMITS, coordOf, dropStaleTransit, nameOf, noRoute, scheduleAndValidate, showTime } from '../lib/schedule'
+import { CHECKIN_BY, PACE_LIMITS, coordOf, dropStaleTransit, legMin, nameOf, scheduleAndValidate, showTime, showsLeg } from '../lib/schedule'
 import { fmtDate, fromMin, jst, shiftTime, toMin } from '../lib/time'
 import { bookingLinks, transitLinks } from '../lib/transit'
 import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip } from '../types'
@@ -293,12 +293,12 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
           />
         ))}
         {day.lodging && <>
-          {day.lodgingLeg && <li className="tl-leg"><LegLine leg={day.lodgingLeg} /> <TransitBox busy={busy} leg={day.lodgingLeg} value={day.lodging.transitIn} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, lodging: { ...d.lodging!, transitIn: tin } } : d)) })} /></li>}
+          {day.lodgingLeg && <li className="tl-leg"><LegLine leg={day.lodgingLeg} transit={day.lodging.transitIn} /> <TransitBox busy={busy} leg={day.lodgingLeg} value={day.lodging.transitIn} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, lodging: { ...d.lodging!, transitIn: tin } } : d)) })} /></li>}
           <li className="tl-stop lodging"><div className="stop-head"><span className="kind-icon"><Icon name="lodging" /></span><b>{showTime(day.lodging.arrive, day.lodging.approx)}</b><span className="stop-name">{nameOf(day.lodging)}</span>{day.lodging.pinned && <span className="badge">固定</span>}</div>
             <p className="note">{CHECKIN_BY}までに着く想定。下の「宿の候補」から変えられます</p></li>
         </>}
         {!day.lodging && di < plan.days.length - 1 && <li className="tl-end">宿：未定（「その他の操作」の「宿を探し直す」で選べます）</li>}
-        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} /> <TransitBox busy={busy} leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) })} /></li>}
+        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} transit={day.returnTransit} /> <TransitBox busy={busy} leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) })} /></li>}
         {di === plan.days.length - 1 && <li className="tl-end"><Icon name="gate" /><b>{showTime(fromMin(toMin(day.endTime) - day.slackMinutes), day.returnApprox)}</b> {c.origin?.label ?? '終点'} 着（{showTime(day.endTime, day.endApprox)}発の予定）</li>}
         {di === plan.days.length - 1 && c.endBasis === 'home' && c.end && <li className="tl-end"><Icon name="home" /><b>{homeTravel ? showTime(fromMin(toMin(day.endTime) + homeTravel)) : c.end.slice(11, 16)}</b> 家に着く（{c.home ?? '自宅'}）{day.endApprox && <span className="note">（玄関口から約{c.homeTravelEst}分の目安）</span>}</li>}
         {di === plan.days.length - 1 && c.home && c.origin && <li className="tl-leg">{c.origin.label} から自宅へ：<TransitLinks from={c.origin.label} to={c.home} date={day.date} time={day.endTime} /></li>}
@@ -315,11 +315,8 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   )
 }
 
-/** 区間の分数。経路が見つからない区間は「0分」と出さない */
-const legMin = (l: Leg) => (noRoute(l) ? '時間は不明' : `${l.estimated ? '約' : ''}${l.minutes}分`)
-
-function LegLine({ leg }: { leg: Leg }) {
-  return <span className="leg"><Icon name={leg.mode} size={14} />{LEGMODE[leg.mode]} {legMin(leg)}{leg.meters && leg.mode !== 'train' ? `・${(leg.meters / 1000).toFixed(1)}km` : ''}
+function LegLine({ leg, transit }: { leg: Leg; transit?: Stop['transitIn'] }) {
+  return <span className="leg"><Icon name={leg.mode} size={14} />{LEGMODE[leg.mode]} {legMin(leg, transit)}{leg.meters && leg.mode !== 'train' ? `・${(leg.meters / 1000).toFixed(1)}km` : ''}
     {leg.estimated && <span className="badge warn">推定</span>}
   </span>
 }
@@ -344,7 +341,7 @@ function StopItem({ stop, leg, index, count, busy, dayIssues, onPin, onMove, onR
   const o = stop.official
   const photo = live?.photos?.[0]
   return <>
-    {leg && (leg.minutes > 0 || leg.mode === 'train') && <li className="tl-leg"><LegLine leg={leg} /> <TransitBox busy={busy} leg={leg} value={stop.transitIn} onChange={onTransit} /></li>}
+    {leg && showsLeg(leg) && <li className="tl-leg"><LegLine leg={leg} transit={stop.transitIn} /> <TransitBox busy={busy} leg={leg} value={stop.transitIn} onChange={onTransit} /></li>}
     <li className={`tl-stop ${dayIssues.length ? 'has-issue' : ''}`}>
       <div className="stop-head" onClick={() => setOpen(!open)}>
         {photo ? <img className="thumb" src={photoUrl(googleKey(), photo.name, 160)} alt="" loading="lazy" /> : <span className="kind-icon"><Icon name={stop.kind} size={20} /></span>}
@@ -433,9 +430,9 @@ function PrintPlan({ trip, plan }: { trip: Trip; plan: Plan }) {
       <table><tbody>
         {i === 0 && c.home && <tr><td></td><td>自宅（{c.home}）→ {d.startPoint.label}（乗換案内で確認）</td></tr>}
         <tr><td>{showTime(d.startTime, d.startApprox)}</td><td>{i === 0 ? '着' : '出発'}：{d.startPoint.label}</td></tr>
-        {d.stops.map((st, j) => <tr key={st.id}><td>{showTime(st.arrive, st.approx)}</td><td>{d.legs[j] ? `（${LEGMODE[d.legs[j].mode]} ${legMin(d.legs[j])}${st.transitIn ? `・${st.transitIn.depart ?? ''}発→${st.transitIn.arrive}着` : ''}）` : ''} <b>{nameOf(st)}</b>（{st.stayMin}分）{st.official?.hours ? `\u3000営業：${st.official.hours}` : ''}</td></tr>)}
+        {d.stops.map((st, j) => <tr key={st.id}><td>{showTime(st.arrive, st.approx)}</td><td>{d.legs[j] ? `（${LEGMODE[d.legs[j].mode]} ${legMin(d.legs[j], st.transitIn)}${st.transitIn ? `${legMin(d.legs[j], st.transitIn) && '・'}${st.transitIn.depart ?? ''}発→${st.transitIn.arrive}着` : ''}）` : ''} <b>{nameOf(st)}</b>（{st.stayMin}分）{st.official?.hours ? `\u3000営業：${st.official.hours}` : ''}</td></tr>)}
         {d.lodging && <tr><td>{showTime(d.lodging.arrive, d.lodging.approx)}</td><td>宿：<b>{nameOf(d.lodging)}</b></td></tr>}
-        {i === plan.days.length - 1 && d.returnLeg && <tr><td>{showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)}</td><td>{`（${LEGMODE[d.returnLeg.mode]} ${legMin(d.returnLeg)}${d.returnTransit ? `・${d.returnTransit.depart ?? ''}発→${d.returnTransit.arrive}着` : ''}）`} {c.origin?.label ?? ''} 着</td></tr>}
+        {i === plan.days.length - 1 && d.returnLeg && <tr><td>{showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)}</td><td>{`（${LEGMODE[d.returnLeg.mode]} ${legMin(d.returnLeg, d.returnTransit)}${d.returnTransit ? `${legMin(d.returnLeg, d.returnTransit) && '・'}${d.returnTransit.depart ?? ''}発→${d.returnTransit.arrive}着` : ''}）`} {c.origin?.label ?? ''} 着</td></tr>}
         {i === plan.days.length - 1 && <tr><td>{showTime(d.endTime, d.endApprox)}</td><td>{c.origin?.label ?? ''} 発{c.home ? ` → 自宅（${c.home}）` : ''}</td></tr>}
       </tbody></table>
       {d.rainPlan && <p>雨の日：{d.rainPlan}</p>}

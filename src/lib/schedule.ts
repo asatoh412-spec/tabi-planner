@@ -58,6 +58,10 @@ async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: 
 
 /** 経路が見つからず、0分で計算している区間か */
 export const noRoute = (l: Leg) => !l.estimated && l.meters === undefined
+/** 予定の一覧に出す区間か。すぐ隣（0分）は出さないが、時間が分からない区間は隠さない */
+export const showsLeg = (l: Leg) => l.minutes > 0 || l.mode === 'train' || noRoute(l)
+/** 区間の分数。経路が見つからない区間は「0分」と出さない。調べた便の時刻が入っていれば、「不明」とも出さない（空） */
+export const legMin = (l: Leg, transit?: Stop['transitIn']) => (!noRoute(l) ? `${l.estimated ? '約' : ''}${l.minutes}分` : l.mode === 'train' && transit ? '' : '時間は不明')
 
 /** 区間を進める。使用者が乗換案内で調べた時刻があればそれを使い、推定区間のあとは「頃」扱いにする */
 function advance(t: number, approx: boolean, leg: Leg, fixed?: { depart?: string; arrive: string }) {

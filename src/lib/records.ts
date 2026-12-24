@@ -1,7 +1,7 @@
 // 旅の記録：名所の制覇率と、県ごとの関わりの深さ（経県値）を計算する
 import { request } from '../api/clients'
 import { addDays } from './time'
-import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog } from '../types'
+import type { LatLng, PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog, TripLogItem } from '../types'
 
 export const LEVELS: { v: PrefLevel; label: string; short: string }[] = [
   { v: 0, label: '未踏', short: '未踏' },
@@ -63,7 +63,7 @@ export interface SpotHit { id: string; pref: number; date: string; memo?: string
 /**
  * 旅行の記録を保存するときに書く名所の印。前にこの旅行から付けた印は外してから付け直す。
  * 手で付けた印と、ほかの旅行の記録から付いた印は変えない（付け替えると、こちらのチェックを外したときに印ごと消える）。
- * 自分の印の日付は、自動で付けたままなら新しい日付にし、手で直してあれば残す。
+ * 自分の印の日付は、自動で付けたままなら新しい日付にし、手で直してあれば残す（同じ名所の別の1か所に行った日のままなら、変えない）。
  * keep は otherTrips の結果（外さずに残す印）
  */
 export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], keep: SpotRecord[] = []): SpotRecord[] {
@@ -74,35 +74,70 @@ export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], k
     const mine = !!cur?.visited && cur.fromTrip === tripId
     if (cur?.visited && !mine) continue
     if (mine && marks.get(h.id)?.visited) continue // 同じ名所に2か所が当たったら、先の方のまま
-    const edited = mine && cur.date && !h.autoDates?.includes(cur.date)
-    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: edited ? cur.date : h.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
+    const stay = mine && cur.date && (!h.autoDates?.includes(cur.date) || hits.some(x => x.id === h.id && x.date === cur.date))
+    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: stay ? cur.date : h.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
   }
   for (const r of keep) if (marks.get(r.id)?.visited === false) marks.set(r.id, r)
   return [...marks.values()]
 }
 
-/** 前の記録で、この場所に自動で付けた日付。別の場所に入れ替わっていたら、前の記録で行った日を全部 */
-export function autoDates(log: TripLog | undefined, placeId: string): string[] {
-  const went = log?.items.filter(i => i.visited) ?? []
-  const same = went.filter(i => i.placeId === placeId)
-  return (same.length ? same : went).map(i => addDays(log!.start, i.day))
+type GetName = (placeId: string) => Promise<string | undefined>
+/**
+ * 前の記録で、この場所に自動で付けた日付。別の場所に入れ替わっていたら、前の記録で行った日を全部。
+ * mark（今の印）の日付が、同じ名所に当たる別の場所（「弘前公園」と「弘前城」など）に行った日なら、それも自動で付けた日付
+ */
+export async function autoDates(log: TripLog | undefined, placeId: string, mark?: SpotRecord, spots: PrefSpots['spots'] = [], getName: GetName = async () => undefined): Promise<string[]> {
+  const went = (log?.items.filter(i => i.visited) ?? []).map(i => ({ id: i.placeId, date: addDays(log!.start, i.day) }))
+  const same = went.filter(i => i.id === placeId)
+  const out = (same.length ? same : went).map(i => i.date)
+  for (const i of went) {
+    if (!mark || i.date !== mark.date || out.includes(i.date)) continue
+    const name = await getName(i.id)
+    if (name && matchSpot(name, spots)?.id === mark.id) out.push(i.date)
+  }
+  return out
+}
+
+/** この旅行で行った所の名前と県（取れなかったものは空） */
+export interface Seen { name?: string; pref?: number }
+/** 旅行の記録で行った所の県を調べ、名所リストの同じ名前の場所を探す */
+export async function tripHits<T extends TripLogItem>(tripId: string, items: T[], dateOf: (x: T) => string, recs: SpotRecord[], log: TripLog | undefined, data: PrefSpots[],
+  look: (x: T) => Promise<{ name?: string; coord?: LatLng | null }>, getPref: (lat: number, lng: number) => Promise<number | undefined>, getName: GetName): Promise<{ out: TripLogItem[]; hits: (SpotHit & { name: string })[]; seen: Seen[] }> {
+  const out: TripLogItem[] = [], hits: (SpotHit & { name: string })[] = [], seen: Seen[] = []
+  for (const x of items) {
+    let pref = x.pref
+    if (x.visited) {
+      const { name, coord } = await look(x)
+      if (!pref && coord) pref = await getPref(coord.lat, coord.lng)
+      seen.push({ name, pref })
+      const p = data.find(d => d.code === pref)
+      const hit = p && name ? matchSpot(name, p.spots) : undefined
+      if (hit) {
+        const mark = recs.find(r => r.id === hit.id && r.visited && r.fromTrip === tripId)
+        hits.push({ id: hit.id, name: hit.name, pref: p!.code, date: dateOf(x), memo: x.memo, autoDates: await autoDates(log, x.placeId, mark, p!.spots, getName) })
+      }
+    }
+    out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref })
+  }
+  return { out, hits, seen }
 }
 
 /**
  * この旅行の記録から外れる印のうち、残すもの。ほかの旅行の記録で同じ名所に行っていれば、その旅行の印にする。
- * 名前が取れず（圏外など）確かめられないときは、消さずにそのまま残す。lost は、この旅行で名前が取れなかった所の県
+ * 名前か県が取れず（圏外など）確かめられないときは、消さずにそのまま残す。seen は、この旅行で行った所
  */
-export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotHit[], logs: TripLog[], data: PrefSpots[], getName: (placeId: string) => Promise<string | undefined>, lost: (number | undefined)[] = []): Promise<SpotRecord[]> {
+export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotHit[], logs: TripLog[], data: PrefSpots[], getName: GetName, seen: Seen[] = []): Promise<SpotRecord[]> {
   const out: SpotRecord[] = []
   for (const r of recs.filter(r => r.visited && r.fromTrip === tripId && !hits.some(h => h.id === r.id))) {
     const spots = data.find(d => d.code === r.pref)?.spots ?? []
-    let unsure = lost.some(p => p === undefined || p === r.pref)
+    const isIt = (name: string) => matchSpot(name, spots)?.id === r.id
+    let unsure = seen.some(x => (!x.pref || x.pref === r.pref) && (!x.name || isIt(x.name)))
     let kept: SpotRecord | undefined
     for (const l of logs.filter(l => l.tripId !== tripId)) for (const i of l.items) {
-      if (kept || !i.visited || i.pref !== r.pref) continue
+      if (kept || !i.visited || (i.pref && i.pref !== r.pref)) continue // 県が入っていない記録（調べられなかった）は、名前で確かめる
       const name = await getName(i.placeId)
       if (!name) unsure = true
-      else if (matchSpot(name, spots)?.id === r.id) kept = { ...r, date: addDays(l.start, i.day), fromTrip: l.tripId }
+      else if (isIt(name)) kept = { ...r, date: addDays(l.start, i.day), fromTrip: l.tripId }
     }
     if (kept || unsure) out.push(kept ?? r)
   }
