@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { claudeJSON, extractJSON } from '../src/api/clients'
+import { claudeJSON, extractJSON, placesTextSearch } from '../src/api/clients'
 import { CostMeter, buildDaySkeletons, combinePlans, fetchHotels, fetchOfficialInfo, gatherCandidates, generatePlan, lodgingCandidates, regenerateDay, timeProblem } from '../src/lib/generate'
 import { autoGateway } from '../src/lib/geo'
 import type { HotelCandidate, MapArea, Trip } from '../src/types'
@@ -126,6 +126,22 @@ test('応答がいつまでも返らないときは、待つのをやめて分�
 const vacant = (name: string): HotelCandidate => ({ source: 'rakuten', name, url: 'https://e', fetchedAt: '2026-12-01T00:00:00Z' })
 const rakuten = { ...settings, rakutenAppId: 'r', rakutenAccessKey: 'k' }
 const twoDays = () => plan([day('2027-02-06', [stop('k1')], { hotels: [vacant('前の空室')] }), day('2027-02-07', [stop('k2')])])
+test('待っている間に端末が休止して時間が過ぎていたら、復帰してすぐ打ち切らず、一度だけ30秒待つ', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  let answer: () => void = () => {}
+  globalThis.fetch = ((_: string, init?: RequestInit) => new Promise((ok, ng) => { answer = () => ok(new Response('{"places":[]}')); init?.signal?.addEventListener('abort', () => ng(new DOMException('aborted', 'AbortError'))) })) as typeof fetch
+  const start = () => { let r = '待ち'; placesTextSearch(settings, 'x', at(0), 1000).then(() => { r = '成功' }, e => { r = (e as Error).message }); return () => r }
+  const settle = () => new Promise(r => setImmediate(r))
+  const sleep = async () => { now += 3600_000; t.mock.timers.tick(30_000); await settle() } // 1時間休止し、復帰した瞬間に遅れてタイマーが動く
+  const a = start(); await sleep()
+  assert.equal(a(), '待ち'); answer(); await settle(); assert.equal(a(), '成功')
+  const b = start(); await sleep()
+  now += 3600_000; t.mock.timers.tick(29_999); await settle(); assert.equal(b(), '待ち')
+  t.mock.timers.tick(1); await settle(); assert.match(b(), /Placesから30秒待っても応答がありませんでした/) // 延ばすのは一度だけ
+})
+
 test('楽天の空室：調べ直すと入れ替わり、失敗したら理由を返して Google の候補は残す', async () => {
   place('k1', 50); place('k2', 51)
   const google = { body: { places: [raw('kh', 50)] } }

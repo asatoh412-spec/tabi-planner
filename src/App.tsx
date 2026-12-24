@@ -1,10 +1,10 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react'
 import AreaPicker from './components/AreaPicker'
 import ConditionsForm, { type StartRequest } from './components/ConditionsForm'
-import Generating from './components/Generating'
+import Generating, { type Unsaved } from './components/Generating'
 import Settings from './components/Settings'
 import TripView from './components/TripView'
-import { clearDbProblem, dbProblem, deleteTrip, listAreas, listTrips, purgeExpiredGoogleCoords } from './db'
+import { clearDbProblem, dbProblem, deleteTrip, listAreas, listTrips, purgeExpiredGoogleCoords, saveTrip } from './db'
 import TripCard from './components/TripCard'
 const Records = lazy(() => import('./components/Records'))
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
@@ -26,9 +26,10 @@ class LoadGuard extends Component<{ children: ReactNode; making: boolean }, { fa
   }
 }
 
-function Trips({ open, create, draft, resume, making, failed }: { open: (id: string) => void; create: () => void; draft: StartRequest | null; resume: () => void; making: boolean; failed: string }) {
+function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain }: { open: (id: string) => void; create: () => void; draft: StartRequest | null; resume: () => void; making: boolean; failed: string; unsaved: Unsaved[]; saveAgain: (u: Unsaved) => Promise<void> }) {
   const [trips, setTrips] = useState<Trip[] | null>(null) // null は読み込み前（まだ旅行が無いのとは分ける）
   const [areas, setAreas] = useState<MapArea[]>([])
+  const [again, setAgain] = useState('') // 保存し直しても失敗したときの理由
   useEffect(() => { listAreas().then(setAreas) }, [])
   useEffect(() => { listTrips().then(t => setTrips(t.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))) }, [])
   return (
@@ -40,7 +41,12 @@ function Trips({ open, create, draft, resume, making, failed }: { open: (id: str
       </div>
       {making && <p className="busy">プランを作っています。できたらこの一覧に出ます</p>}
       {failed && <p className="err">{failed}</p>}
-      {trips?.length === 0 && !making && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
+      {unsaved.map(u => <div key={u.trip.id} className="box warn-box">
+        <p>「{u.req.name}」のプランはできていますが、端末に保存できていません。空き容量を作ってから保存し直してください（アプリを閉じるか読み込み直すと消えます）。</p>
+        <button className="primary" onClick={() => { setAgain(''); saveAgain(u).catch(e => setAgain((e as Error).message)) }}>もう一度保存する</button>
+      </div>)}
+      {again && <p className="err">{again}</p>}
+      {trips?.length === 0 && !making && !unsaved.length && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
       <ul className="trip-cards">
         {trips?.map(t => <TripCard key={t.id} trip={t} areas={areas} onOpen={() => open(t.id)} onDelete={async () => { if (confirm(`「${t.name}」を削除しますか`)) { await deleteTrip(t.id); setTrips(trips.filter(x => x.id !== t.id)) } }} />)}
       </ul>
@@ -90,6 +96,15 @@ export default function App() {
     setDraftState(d => (same(d) ? null : d)) // 端末の控えが書けなくても、画面の控えは消す
     try { const t = localStorage.getItem('tabi-draft'); if (t && same(JSON.parse(t))) localStorage.removeItem('tabi-draft') } catch { /* 残っていても困らない */ }
   }, [])
+  // 作成中にほかの画面へ移っている間に保存できなかった旅行（費用がかかっているので捨てず、一覧から保存し直せるようにする）
+  const [unsaved, setUnsaved] = useState<Unsaved[]>([])
+  const onUnsaved = useCallback((u: Unsaved) => setUnsaved(us => [...us, u]), [])
+  const saveAgain = useCallback(async (u: Unsaved) => {
+    await saveTrip(u.trip)
+    setUnsaved(us => us.filter(x => x !== u))
+    if (u.partial) setFailed(`「${u.req.name}」：${u.partial}`)
+    onSaved(u.req)
+  }, [onSaved])
   const tab = view.k === 'new' || view.k === 'gen' || view.k === 'trip' ? 'trips' : view.k
   return (
     <div className="app">
@@ -97,9 +112,9 @@ export default function App() {
       {!online && <div className="offline no-print">オフラインです（このアプリはオンラインで使います）</div>}
       {problem && <div className="err page no-print db-problem" role="alert">{problem} <button className="small" onClick={() => { clearDbProblem(); setProblem('') }}>閉じる</button></div>}
       <main>
-        {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} open={id => setView({ k: 'trip', id })} create={() => { setFailed(''); setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft && making.includes(JSON.stringify(draft.conditions)) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
+        {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} unsaved={unsaved} saveAgain={saveAgain} open={id => setView({ k: 'trip', id })} create={() => { setFailed(''); setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft && making.includes(JSON.stringify(draft.conditions)) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
         {view.k === 'new' && <ConditionsForm key={JSON.stringify(view.initial?.conditions ?? null).length} initial={view.initial ?? draft ?? undefined} onDraft={setDraft} onStart={req => setView({ k: 'gen', req })} />}
-        {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onFailed={setFailed} onCancel={() => setView({ k: 'new', initial: view.req })} />}
+        {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onFailed={setFailed} onUnsaved={onUnsaved} onCancel={() => setView({ k: 'new', initial: view.req })} />}
         {view.k === 'trip' && <TripView tripId={view.id} onBack={() => setView({ k: 'trips' })} onRegenerate={(c, name) => setView({ k: 'new', initial: { name, conditions: c } })} />}
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}

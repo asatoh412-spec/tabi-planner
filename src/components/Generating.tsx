@@ -5,7 +5,10 @@ import { ensureHomeTravel, ensureOrigin } from '../lib/geo'
 import type { Plan, Trip } from '../types'
 import type { StartRequest } from './ConditionsForm'
 
-export default function Generating({ req: req0, onDone, onSaved, onMaking, onFailed, onCancel }: { req: StartRequest; onDone: (tripId: string) => void; onSaved: (req: StartRequest) => void; onMaking: (req: StartRequest, on: boolean) => void; onFailed: (msg: string) => void; onCancel: () => void }) {
+/** できたのに端末に保存できなかった旅行。partial は、途中で失敗して案が足りないときの理由 */
+export interface Unsaved { req: StartRequest; trip: Trip; partial: string }
+
+export default function Generating({ req: req0, onDone, onSaved, onMaking, onFailed, onUnsaved, onCancel }: { req: StartRequest; onDone: (tripId: string) => void; onSaved: (req: StartRequest) => void; onMaking: (req: StartRequest, on: boolean) => void; onFailed: (msg: string) => void; onUnsaved: (u: Unsaved) => void; onCancel: () => void }) {
   const [req, setReq] = useState(req0)
   const [needTravel, setNeedTravel] = useState('')
   const [travelIn, setTravelIn] = useState('')
@@ -84,7 +87,10 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
           try { events = await fetchEvents(s, areas, c, meter) } catch (e) { progress(`見頃・イベントの取得に失敗：${(e as Error).message}`) }
         }
         const trip: Trip = { id: newId(), name: req.name, conditions: c, plans, adoptedPlanId: null, events, createdAt: new Date().toISOString() }
-        try { await saveTrip(trip) } catch (e) { setUnsaved(trip); throw e }
+        try { await saveTrip(trip) } catch (e) {
+          if (!shown.current) { onUnsaved({ req: req0, trip, partial: failed }); return } // この画面はもう無いので、旅行一覧から保存し直せるようにする
+          setUnsaved(trip); throw e
+        }
         onSaved(req0)
         progress(`完了：${meter.summary()}`)
         if (failed && !shown.current) onFailed(`「${req.name}」：${failed}`)
@@ -95,7 +101,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
         if (!shown.current) onFailed(`「${req.name}」のプランを作れませんでした：${(e as Error).message}`)
       } finally { onMaking(req0, false) }
     })()
-  }, [req, req0, onDone, onSaved, onMaking, onFailed])
+  }, [req, req0, onDone, onSaved, onMaking, onFailed, onUnsaved])
 
   return (
     <section className="page">

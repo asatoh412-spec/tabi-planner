@@ -53,10 +53,11 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
    */
   const update = useCallback(async (fn: (t: Trip) => Trip, used?: Conditions) => {
     const cur = await getTrip(tripId)
-    if (!cur) return
+    if (!cur) { setGone(true); return }
     const c0 = normalizeConditions(cur.conditions)
     const t = fn({ ...cur, conditions: used ? carryOver(c0, used) : c0 })
     await saveTrip(t); setTrip(t)
+    setSel(x => (x === 'compare' || t.plans.some(p => p.id === x) ? x : t.plans[0]?.id ?? '')) // 開いていた案が（ほかのタブなどで）消えていたら、残っている案を出す
   }, [tripId])
   const replacePlan = (p: Plan) => update(t => ({ ...t, plans: t.plans.map(x => (x.id === p.id ? p : x)) }), trip?.conditions)
 
@@ -139,7 +140,11 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       }} />}
 
       {plan && <PlanView key={plan.id} trip={trip} plan={plan} busy={!!busy}
-        onAdopt={() => update(t => (t.plans.some(x => x.id === plan.id) ? { ...t, adoptedPlanId: plan.id } : t))}
+        onAdopt={() => update(t => {
+          if (t.plans.some(x => x.id === plan.id)) { setNote(n => (n.endsWith('採用できませんでした') ? '' : n)); return { ...t, adoptedPlanId: plan.id } }
+          setNote(`「${plan.angle}」は、ほかの画面（タブ）で削除されていたので採用できませんでした`)
+          return t
+        })}
         onEarlier={newEnd => run('早めに帰る予定に直しています', async () => {
           const s = await getSettings()
           const last = plan.days.length - 1
@@ -175,7 +180,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
           await replacePlan(await regenerateDay(s, trip, plan, i, areas, m, pr))
         })}
         onRegenerate={cc => onRegenerate(cc, trip.name)}
-        onDelete={async () => { if (confirm(`「${plan.angle}」を削除しますか`)) { await update(t => ({ ...t, plans: t.plans.filter(x => x.id !== plan.id), adoptedPlanId: t.adoptedPlanId === plan.id ? null : t.adoptedPlanId })); setSel(trip.plans.find(x => x.id !== plan.id)?.id ?? '') } }}
+        onDelete={async () => { if (confirm(`「${plan.angle}」を削除しますか`)) { await update(t => ({ ...t, plans: t.plans.filter(x => x.id !== plan.id), adoptedPlanId: t.adoptedPlanId === plan.id ? null : t.adoptedPlanId })) } }}
       />}
     </section>
   )
