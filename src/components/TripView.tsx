@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { getSettings, getTrip, listAreas, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
 import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay, timeProblem } from '../lib/generate'
@@ -182,10 +183,10 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   /** 印刷は全日程を1枚にするので、まだ開いていない日の場所の名前も取ってから印刷する（開き直した旅行では、今の日の分しか取っていない） */
   async function print() {
     const all = plan.days.flatMap(d => [...d.stops, ...(d.lodging ? [d.lodging] : [])])
-    if (all.every(x => peek(x.placeId))) { window.print(); return }
-    await Promise.all(all.map(x => fetchLive(x.placeId)))
-    redraw(n => n + 1)
-    setTimeout(() => window.print(), 50)
+    // 名前が揃っていれば待たずに印刷する。揃っていても印刷の表は描き直す（名前が取れたときに描き直されるのは、画面の各行だけのため）
+    if (!all.every(x => peek(x.placeId))) await Promise.all(all.map(x => fetchLive(x.placeId)))
+    flushSync(() => redraw(n => n + 1))
+    window.print()
   }
   const c = trip.conditions
   // 家に着く時刻は、この案の玄関口を出る時刻から出す（「早めに帰る」は案ごとなので、条件の時刻とは違うことがある）
