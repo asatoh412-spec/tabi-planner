@@ -169,3 +169,25 @@ test('遠い行き先の玄関口：調べた駅の名前と同じものを、�
   name = 'JR中央駅'
   assert.equal((await autoGateway(settings, area, { home: '家' }))?.label, '中央駅')
 })
+test('夜に着く初日：立ち寄り先を入れさせず、玄関口の近くで宿を決め、組み直し（費用）を繰り返さない', async () => {
+  place('nh', 201)
+  const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [] }, { date: '2027-02-07', stops: [{ id: 'n1', stayMin: 240, kind: 'sight' }, { id: 'n2', stayMin: 180, kind: 'sight' }] }] })
+    : b.includedType ? { body: { places: [raw('nh', 201)] } } : null)
+  const c = conditions({ start: '2027-02-06T21:30', end: '2027-02-07T17:00', origin: { label: '駅', coord: at(200) } })
+  const p = await generatePlan({ ...settings, maxRepair: 3 }, c, [area], { all: [place('n1', 201), place('n2', 201.2)], wishPlace: {} }, 'バランス', new CostMeter(), none)
+  assert.equal(p.days[0].lodging?.placeId, 'nh')
+  assert.deepEqual(p.issues.filter(x => x.kind !== 'idle').map(x => x.text), ['1日目：宿に着くのが19:00（または終了予定）より163分遅い'])
+  const claude = calls.filter(x => x.url.includes('anthropic'))
+  assert.equal(claude.length, 1)
+  assert.match(JSON.stringify(claude[0].body), /2027-02-06 21:30着（宿へ行くだけの日/)
+})
+test('候補に無い必須だけが残ったときは、組み直し（費用）を繰り返さない。候補にあるなら組み直す', async () => {
+  const run = async (found: boolean) => {
+    const w = { id: 'w', priority: 'must' as const, text: '城', ...(found ? { placeId: 'm2' } : {}) }
+    const calls = fakeFetch(u => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [{ id: 'm1', stayMin: 240, kind: 'sight' }, { id: 'm3', stayMin: 180, kind: 'sight' }] }] }) : null)
+    const p = await generatePlan({ ...settings, maxRepair: 3 }, conditions({ ...c1(), wishes: [w] }), [area], { all: [place('m1', 1), place('m2', 1.1), place('m3', 1.2)], wishPlace: { w: found ? place('m2', 1.1) : undefined } }, 'バランス', new CostMeter(), none)
+    assert.deepEqual(p.issues.filter(x => x.kind === 'missing_must').length, 1)
+    return calls.filter(x => x.url.includes('anthropic')).length
+  }
+  assert.deepEqual([await run(false), await run(true)], [1, 4])
+})

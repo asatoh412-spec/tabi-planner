@@ -47,6 +47,17 @@ test('経路が見つからない区間を、黙って0分にしない', async (
   assert.match(texts(r), /経路が見つからない/)
   assert.equal(r.status, 'conflict')
 })
+test('公共交通：徒歩も車も経路が無い区間に、根拠のない分数を置かない。調べた便を入れれば指摘は消える', async () => {
+  place('a', 1); place('z', 60)
+  fakeFetch(u => u.includes('routes') ? { body: {} } : null)
+  const c = conditions({ start: '2027-02-06T09:00', end: '2027-02-06T17:00' })
+  const p = await scheduleAndValidate(settings, c, plan([day('2027-02-06', [stop('z')])]))
+  assert.deepEqual([p.days[0].legs[0].mode, p.days[0].legs[0].minutes], ['train', 0])
+  assert.equal(p.issues.filter(x => /経路が見つからない/.test(x.text)).length, 2)
+  const p2 = await scheduleAndValidate(settings, c, plan([day('2027-02-06', [stop('z', 60, { transitIn: { depart: '09:10', arrive: '10:00' } })], { returnTransit: { depart: '15:00', arrive: '16:20' } })]))
+  assert.equal(p2.days[0].stops[0].arrive, '10:00')
+  assert.equal(p2.issues.filter(x => /経路が見つからない/.test(x.text)).length, 0)
+})
 test('同じ場所が2回入っていたら、計算し直しても破綻として残る', async () => {
   fakeFetch(); place('a', 1); place('h', 1.5)
   const p = plan([day('2027-02-06', [stop('a')], { lodging: stop('h', 0, { kind: 'lodging' }) }), day('2027-02-07', [stop('a')])])

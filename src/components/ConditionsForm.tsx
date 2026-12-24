@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import DestinationPicker from './DestinationPicker'
 import { deletePreset, getSettings, listAreas, listPresets, newId, savePreset } from '../db'
 import { gsiGeocode, placesLocate } from '../api/clients'
@@ -56,19 +56,31 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   const [step, setStep] = useState(initial?.conditions.areaIds?.length ? 3 : 0)
   const [timeDetail, setTimeDetail] = useState(false)
   const [times, setTimes] = useState({ leave: '07:00', ret: '21:00', home: false })
-  useEffect(() => { getSettings().then(st => setTimes({ leave: st.leaveTime ?? '07:00', ret: st.returnTime ?? '21:00', home: !!st.home && (st.homeTravelBasis ?? true) })) }, [])
+  useEffect(() => { getSettings().then(st => setTimes({ leave: st.leaveTime || '07:00', ret: st.returnTime || '21:00', home: !!st.home && (st.homeTravelBasis ?? true) })) }, [])
 
-  /** 日付だけ選べば、時刻はいつもの時刻（家を基準）か、家が未設定なら玄関口10時着・17時発にする。決めてある時刻は、日付を変えても残す */
+  /**
+   * 日付だけ選べば、時刻はいつもの時刻（家を基準）か、家が未設定なら玄関口10時着・17時発にする。決めてある時刻は、日付を変えても残す。
+   * 空の日付（消したときや、打っている途中で「2月31日」のようになったとき）は未定にする。前の日付に戻すと、続きが打てなくなる
+   */
+  const kept = useRef<{ start: string | null; end: string | null }>({ start: null, end: null })
   function setDates(d1: string, d2: string) {
-    if (!d1) return
-    const end = d2 < d1 ? d1 : d2
+    const k = kept.current = { start: c.start ?? kept.current.start, end: c.end ?? kept.current.end }
     const sb = c.startBasis ?? (times.home ? 'home' : 'gateway')
-    const eb = c.end ? c.endBasis ?? 'gateway' : sb // 帰りの時刻を残すときは、その基準（玄関口を出る／家に着く）も残す
+    const eb = k.end ? c.endBasis ?? 'gateway' : sb // 帰りの時刻を残すときは、その基準（玄関口を出る／家に着く）も残す
     upd({
-      start: `${d1}T${c.start ? c.start.slice(11, 16) : sb === 'home' ? times.leave : '10:00'}`,
-      end: `${end}T${c.end ? c.end.slice(11, 16) : eb === 'home' ? times.ret : '17:00'}`,
+      start: d1 ? `${d1}T${k.start ? k.start.slice(11, 16) : sb === 'home' ? times.leave : '10:00'}` : null,
+      end: d2 ? `${d2}T${k.end ? k.end.slice(11, 16) : eb === 'home' ? times.ret : '17:00'}` : null,
       startBasis: sb, endBasis: eb,
     })
+  }
+
+  /** 出発日が帰る日を追い越したら、帰る日も合わせる。打っている途中の日付で動かした分は、次の変更で元の帰る日から考え直す */
+  const moved = useRef<{ to: string; from: string } | null>(null)
+  function setStartDate(v: string) {
+    const cur = c.end?.slice(0, 10) ?? ''
+    const want = moved.current?.to === cur ? moved.current.from : cur
+    if (v && want < v) { moved.current = { to: v, from: want }; setDates(v, v) }
+    else { if (v) moved.current = null; setDates(v, v ? want : cur) }
   }
 
   const usualTime = c.start?.slice(11, 16) === (c.startBasis === 'home' ? times.leave : '10:00') && c.end?.slice(11, 16) === (c.endBasis === 'home' ? times.ret : '17:00')
@@ -165,8 +177,9 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         <h1>いつ、どう回りますか</h1>
       {problem && <p className="err">{problem}</p>}
       <div className="grid2">
-        <label>出発日<input type="date" value={c.start?.slice(0, 10) ?? ''} onChange={e => setDates(e.target.value, c.end?.slice(0, 10) || e.target.value)} /></label>
-        <label>帰る日<input type="date" value={c.end?.slice(0, 10) ?? ''} onChange={e => setDates(c.start?.slice(0, 10) || e.target.value, e.target.value)} /></label>
+        <label>出発日<input type="date" value={c.start?.slice(0, 10) ?? ''} onChange={e => setStartDate(e.target.value)} /></label>
+        {/* 帰る日は、出発日より前でもその場では直さない（キーボードで「10」と打つ途中の「1」で戻され、打てなくなる）。前のままなら上に理由が出て、作れない */}
+        <label>帰る日<input type="date" value={c.end?.slice(0, 10) ?? ''} onChange={e => { moved.current = null; setDates(c.start?.slice(0, 10) || e.target.value, e.target.value) }} /></label>
       </div>
       {c.start && !timeDetail && <p className="note">{c.startBasis === 'home' ? `家を出る ${c.start.slice(11, 16)}` : `玄関口に着く ${c.start.slice(11, 16)}`}・{c.end ? (c.endBasis === 'home' ? `家に着く ${c.end.slice(11, 16)}` : `玄関口を出る ${c.end.slice(11, 16)}`) : ''}{usualTime ? '（いつもの時刻）' : ''} <button className="link small" onClick={() => setTimeDetail(true)}>時刻を細かく指定</button></p>}
       {(timeDetail || !c.start) && <><div className="grid2">
@@ -175,14 +188,14 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
             <button className={c.startBasis !== 'home' ? 'on' : ''} onClick={() => upd({ startBasis: 'gateway' })}>玄関口に着く</button>
             <button className={c.startBasis === 'home' ? 'on' : ''} onClick={() => upd({ startBasis: 'home', homeTravelEst: null })}>家を出る</button>
           </div>
-          <label>{c.startBasis === 'home' ? '家を出る日時' : '玄関口に着く日時'}<input type="datetime-local" value={c.start ?? ''} onChange={e => upd({ start: str(e.target.value) })} /></label>
+          <label>{c.startBasis === 'home' ? '家を出る日時' : '玄関口に着く日時'}<input type="datetime-local" value={c.start ?? ''} onChange={e => { setTimeDetail(true) /* 打っている途中で欄を畳まない */; upd({ start: str(e.target.value) }) }} /></label>
         </div>
         <div>
           <div className="seg small">
             <button className={c.endBasis !== 'home' ? 'on' : ''} onClick={() => upd({ endBasis: 'gateway' })}>玄関口を出る</button>
             <button className={c.endBasis === 'home' ? 'on' : ''} onClick={() => upd({ endBasis: 'home', homeTravelEst: null })}>家に着く</button>
           </div>
-          <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => upd({ end: str(e.target.value) })} /></label>
+          <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => { setTimeDetail(true); upd({ end: str(e.target.value) }) }} /></label>
         </div>
       </div>
       {(c.startBasis === 'home' || c.endBasis === 'home') && <label>家⇄玄関口の片道の所要時間（分）<input type="number" min={0} value={c.homeTravelMin ?? ''} onChange={e => upd({ homeTravelMin: Math.round(Number(e.target.value)) > 0 ? Math.round(Number(e.target.value)) : null, homeTravelEst: null })} placeholder="空欄なら目安を自動で調べます" /></label>}
@@ -200,7 +213,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
       </div>
 
         {c.home && !homeEdit ? <p className="note">自宅：{c.home} <button className="link small" onClick={() => setHomeEdit(true)}>変える</button></p> : <>
-      <label>自宅（往復の乗換案内に使います）<input value={c.home ?? ''} onChange={e => { const h = str(e.target.value); upd({ home: h, homeTravelEst: null, homeTravelSource: null, ...(h && !timeDetail && c.startBasis !== 'home' ? { startBasis: 'home', endBasis: 'home', ...(c.start ? { start: `${c.start.slice(0, 10)}T${times.leave}` } : {}), ...(c.end ? { end: `${c.end.slice(0, 10)}T${times.ret}` } : {}) } : {}) }) }} placeholder="例：中野駅" /></label>
+      <label>自宅（往復の乗換案内に使います）<input value={c.home ?? ''} onChange={e => { setHomeEdit(true) /* 1文字目で欄を畳まない */; const h = str(e.target.value); upd({ home: h, homeTravelEst: null, homeTravelSource: null, ...(h && !timeDetail && c.startBasis !== 'home' ? { startBasis: 'home', endBasis: 'home', ...(c.start ? { start: `${c.start.slice(0, 10)}T${times.leave}` } : {}), ...(c.end ? { end: `${c.end.slice(0, 10)}T${times.ret}` } : {}) } : {}) }) }} placeholder="例：中野駅" /></label>
         </>}
       </>}
 
@@ -244,7 +257,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         {gwWait && <p className="note">玄関口を選び終わると作れます。「1. 行き先」で玄関口を自分で決めれば、待たずに作れます。</p>}
         <dl className="summary">
           <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => setStep(0)}>変える</button></dd>
-          <dt>日程</dt><dd>{fmtD(c.start)}〜{fmtD(c.end)}・{c.startBasis === 'home' ? `家を${c.start?.slice(11, 16) ?? ''}に出る` : `玄関口に${c.start?.slice(11, 16) ?? ''}着`}・{c.endBasis === 'home' ? `家に${c.end?.slice(11, 16) ?? ''}着` : `玄関口を${c.end?.slice(11, 16) ?? ''}発`} <button className="link small" onClick={() => setStep(1)}>変える</button></dd>
+          <dt>日程</dt><dd>{[c.start || c.end ? `${fmtD(c.start)}〜${fmtD(c.end)}` : '未定', c.start && (c.startBasis === 'home' ? `家を${c.start.slice(11, 16)}に出る` : `玄関口に${c.start.slice(11, 16)}着`), c.end && (c.endBasis === 'home' ? `家に${c.end.slice(11, 16)}着` : `玄関口を${c.end.slice(11, 16)}発`)].filter(Boolean).join('・')} <button className="link small" onClick={() => setStep(1)}>変える</button></dd>
           <dt>移動</dt><dd>{({ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' } as Record<string, string>)[c.mode ?? ''] ?? 'おまかせ'}・{c.pace ? PACE_LIMITS[c.pace].label : 'ペースおまかせ'}</dd>
           <dt>希望</dt><dd>{c.wishes.length ? c.wishes.map(w => `${PRI.find(p => p.v === w.priority)!.label}：${w.text}`).join('、') : 'おまかせ'} <button className="link small" onClick={() => setStep(2)}>変える</button></dd>
         </dl>

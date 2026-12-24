@@ -19,9 +19,16 @@ export default function Settings() {
 
   const set = (k: keyof S) => (e: React.ChangeEvent<HTMLInputElement>) => { setS({ ...s, [k]: e.target.value.trim() }); setSaved(false) }
 
+  /** 空にした時刻と、1より小さい人数・小数は、決めていないものとして保存する（そのままだと、新しい旅行が時刻のない日程になる） */
+  async function save(x: S) {
+    const n = Math.round(Number(x.defaultAdults))
+    const y = { ...x, leaveTime: x.leaveTime || undefined, returnTime: x.returnTime || undefined, defaultAdults: n >= 1 ? n : null }
+    await saveSettings(y); setS(cur => (cur === x ? y : cur)); setSaved(true)
+  }
+
   async function runTests() {
     if (!s) return
-    await saveSettings(s); setSaved(true); setBusy(true); setRes({})
+    await save(s); setBusy(true); setRes({})
     // 弘前城付近と弘前駅（テスト用の固定地点）
     const castle = { lat: 40.6077, lng: 140.4637 }, station = { lat: 40.5986, lng: 140.4851 }
     const put = (k: string, r: Result) => setRes(prev => ({ ...prev, [k]: r }))
@@ -68,7 +75,7 @@ export default function Settings() {
       <label>楽天 アプリID<input value={s.rakutenAppId} onChange={set('rakutenAppId')} autoComplete="off" /></label>
       <label>楽天 アクセスキー<input type="password" value={s.rakutenAccessKey} onChange={set('rakutenAccessKey')} autoComplete="off" /></label>
       <div className="row">
-        <button onClick={async () => { setSaved(false); await saveSettings(s); setSaved(true) }}>保存</button>
+        <button onClick={async () => { setSaved(false); await save(s) }}>保存</button>
         <button className="primary" disabled={busy} onClick={runTests}>{busy ? '確認中…' : '保存して接続テスト'}</button>
         {saved && <span className="note">保存しました</span>}
       </div>

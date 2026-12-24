@@ -96,7 +96,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       <h1>{trip.name}</h1>
       <p className="note">{plan ? `${fmtDate(plan.days[0].date)}〜${fmtDate(plan.days.at(-1)!.date)}・` : ''}{PACE_LIMITS[c.pace ?? 'standard'].label}・{{ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' }[c.mode ?? 'walk_transit']}</p>
 
-      <TimeEditor trip={trip} busy={!!busy} onFull={() => onRegenerate(c, trip.name)} onApply={c2 => run('時刻を変えて計算し直しています', async () => {
+      <TimeEditor trip={trip} busy={!!busy} onFull={cc => onRegenerate(cc, trip.name)} onApply={c2 => run('時刻を変えて計算し直しています', async () => {
         const s = await getSettings()
         const travel = c2.homeTravelMin ?? c2.homeTravelEst ?? 0
         const problem = timeProblem(c2, travel, Infinity)
@@ -237,7 +237,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
         return <div key={i} className="box">
           <p>時間の余裕：{x.text}。</p>
           <div className="row wrap">
-            <button disabled={busy} onClick={() => onEarlier(dep)}>早めに帰る（{trip.conditions.origin?.label ?? '玄関口'} {dep}頃発{travel ? `・家に${fromMin(toMin(dep) + travel)}頃着` : ''}）</button>
+            <button disabled={busy} onClick={() => onEarlier(dep)}>早めに帰る（{trip.conditions.origin?.label ?? '玄関口'} {dep}頃発{travel ? `・家に${showTime(fromMin(toMin(dep) + travel))}頃着` : ''}）</button>
             <button disabled={busy} onClick={() => onRegenDay(lastI)}>この日だけ作り直して時間を埋める</button>
           </div>
           <p className="note">早めに帰る場合も、実際の便は乗換案内で確認してください。</p>
@@ -390,6 +390,7 @@ function ReplaceSearch({ center, busy, onPick }: { center: LatLng; busy: boolean
       const s = await getSettings()
       const r = await placesCandidates(s, q, center, 10000, 8)
       r.forEach(remember); setRes(r)
+      if (!r.length) setErr('見つかりませんでした')
     } catch (e) { setErr((e as Error).message) }
   }
   return <div className="box">
@@ -441,7 +442,7 @@ function PrintPlan({ trip, plan }: { trip: Trip; plan: Plan }) {
 }
 
 /** 作成後に時刻の条件を変える。日付が変わらなければ、予定（立ち寄り先）はそのままで時刻だけ計算し直す（Claudeは呼ばない） */
-function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean; onApply: (c: Conditions) => void; onFull: () => void }) {
+function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean; onApply: (c: Conditions) => void; onFull: (c: Conditions) => void }) {
   const c = trip.conditions
   const [open, setOpen] = useState(false)
   const [start, setStart] = useState(c.start ?? '')
@@ -452,6 +453,7 @@ function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean
   const sameDates = start.slice(0, 10) === (c.start ?? '').slice(0, 10) && end.slice(0, 10) === (c.end ?? '').slice(0, 10)
   // 家の時刻を基準にするのに所要時間が分からないときは、0分で計算せず入力してもらう
   const tmMin = Math.round(Number(tm)) > 0 ? Math.round(Number(tm)) : null
+  const edited: Conditions = { ...c, start: start || null, end: end || null, startBasis: sb, endBasis: eb, homeTravelMin: tmMin }
   const needTm = (sb === 'home' || eb === 'home') && !tmMin && !c.homeTravelEst
   /** 開くたびに今の条件を入れ直す（「早めに帰る」などで条件が変わっていることがある） */
   const show = () => { setStart(c.start ?? ''); setEnd(c.end ?? ''); setSb(c.startBasis ?? 'gateway'); setEb(c.endBasis ?? 'gateway'); setTm(c.homeTravelMin ? String(c.homeTravelMin) : ''); setOpen(true) }
@@ -474,8 +476,8 @@ function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean
       ? <p className="note">日付が同じなので、今の予定のまま時刻だけ計算し直します（費用はかかりません）。予定の中身も変えたいときは「全体を作り直す」を使ってください。</p>
       : <p className="note">日付（日数）が変わるので、予定を作り直す必要があります。</p>}
     <div className="row wrap">
-      {sameDates && <button className="primary" disabled={busy || needTm} onClick={() => { setOpen(false); onApply({ ...c, start: start || null, end: end || null, startBasis: sb, endBasis: eb, homeTravelMin: tmMin }) }}>時刻だけ計算し直す</button>}
-      <button onClick={onFull}>条件の画面で全体を作り直す</button>
+      {sameDates && <button className="primary" disabled={busy || needTm} onClick={() => { setOpen(false); onApply(edited) }}>時刻だけ計算し直す</button>}
+      <button onClick={() => onFull(edited)}>条件の画面で全体を作り直す</button>
       <button className="ghost" onClick={() => setOpen(false)}>閉じる</button>
     </div>
   </div>

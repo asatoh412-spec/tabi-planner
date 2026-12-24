@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { deleteSpotRec, exportRecords, importRecords, listPrefRecs, listSpotRecs, listTripLogs, listTrips, newId, savePrefRec, saveSpotRec, saveTripRecord } from '../db'
 import { MAP_VIEWBOX, PREF_PATHS } from '../data/japanMap'
-import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, matchSpot, prefOf, prefStats, rateColor, type PrefStat } from '../lib/records'
+import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, matchSpot, prefOf, prefStats, rateColor, spotMarks, type PrefStat, type SpotHit } from '../lib/records'
 import { fetchLive, useLive } from '../lib/live'
 import { coordOf } from '../lib/schedule'
-import { today } from '../lib/time'
+import { addDays, today } from '../lib/time'
 import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, Stop, Trip, TripLog, TripLogItem } from '../types'
 
 type Mode = 'rate' | 'level'
@@ -29,7 +29,7 @@ export default function Records() {
 
   if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={() => setPref(null)} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
   const trip = logTrip ? trips.find(t => t.id === logTrip) : undefined
-  if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} recs={spots} onBack={() => setLogTrip(null)} onSaved={reload} />
+  if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} logs={logs} recs={spots} onBack={() => setLogTrip(null)} onSaved={reload} />
 
   const all = [...stats.values()]
   const total = all.reduce((a, s) => a + s.total, 0), visited = all.reduce((a, s) => a + s.visited, 0)
@@ -167,7 +167,7 @@ function PrefDetail({ p, stat, recs, rec, logs, onBack, onChange, onLocal }: { p
 }
 
 /** 旅行のあとに、採用した案の立ち寄り先と宿から、実際に行った所にチェックを付ける */
-function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; data: PrefSpots[]; log?: TripLog; recs: SpotRecord[]; onBack: () => void; onSaved: () => Promise<void> }) {
+function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: Trip; data: PrefSpots[]; log?: TripLog; logs: TripLog[]; recs: SpotRecord[]; onBack: () => void; onSaved: () => Promise<void> }) {
   const plan = trip.plans.find(p => p.id === trip.adoptedPlanId) ?? trip.plans[0]
   const base: (TripLogItem & { stop: Stop })[] = plan.days.flatMap((d, di) => [...d.stops, ...(d.lodging ? [d.lodging] : [])].map(stop => {
     const old = log?.items.find(i => i.placeId === stop.placeId && i.day === di)
@@ -187,9 +187,8 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
   }
   async function saveAll() {
     const out: TripLogItem[] = []
-    const matched: string[] = []
-    // この旅行の記録から付けた名所のチェックは、いったん外してから付け直す
-    const marks = new Map<string, SpotRecord>(recs.filter(r => r.fromTrip === trip.id).map(r => [r.id, { ...r, visited: false, fromTrip: undefined }]))
+    const hits: (SpotHit & { name: string })[] = []
+    const others: (SpotHit & { tripId: string })[] = []
     for (const x of items) {
       let pref = x.pref
       let name = ''
@@ -201,17 +200,21 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
         // 名所リストの同じ名前の場所にも、行った印を付ける
         const p = data.find(d => d.code === pref)
         const hit = p && name ? matchSpot(name, p.spots) : undefined
-        if (hit) {
-          const cur = recs.find(r => r.id === hit.id)
-          if (!cur?.visited || cur.fromTrip) {
-            marks.set(hit.id, { ...(cur ?? { id: hit.id, pref: p!.code }), visited: true, date: plan.days[x.day].date, fromTrip: trip.id, memo: cur?.memo ?? x.memo })
-            matched.push(hit.name)
-          }
-        }
+        if (hit) hits.push({ id: hit.id, name: hit.name, pref: p!.code, date: plan.days[x.day].date, memo: x.memo })
+      }
+      // チェックを外した所でも、ほかの旅行の記録で行っていれば、名所の印はその旅行のものとして残す
+      const o = x.visited || !log?.items.some(i => i.visited && i.placeId === x.placeId) ? undefined
+        : logs.filter(l => l.tripId !== trip.id).flatMap(l => l.items.filter(i => i.visited && i.placeId === x.placeId).map(i => ({ l, i })))[0]
+      if (o) {
+        const p = data.find(d => d.code === (o.i.pref ?? x.pref))
+        const hit = p && matchSpot((await fetchLive(x.placeId))?.name ?? '', p.spots)
+        if (hit) others.push({ id: hit.id, pref: p!.code, date: addDays(o.l.start, o.i.day), tripId: o.l.tripId })
       }
       out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref })
     }
-    await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, [...marks.values()])
+    const marks = spotMarks(trip.id, recs, hits, others)
+    const matched = [...new Set(hits.filter(h => marks.some(m => m.id === h.id && m.visited)).map(h => h.name))]
+    await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, marks)
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）
     const noPref = out.filter(x => x.visited && !x.pref).length
     if (!matched.length && !noPref) { onBack(); return }

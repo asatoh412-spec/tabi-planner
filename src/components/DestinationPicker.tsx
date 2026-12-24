@@ -25,6 +25,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
   const [q, setQ] = useState('')
   const [msg, setMsg] = useState('')
   const [noKey, setNoKey] = useState(false)
+  const [ready, setReady] = useState(false) // 地図の部品が後から届いたときに、選んである範囲の円を描き直す
   const idsRef = useRef(areaIds)
   idsRef.current = areaIds
 
@@ -52,6 +53,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
         await add(p, await nameOf(p))
       })
       map.current = m
+      setReady(true)
     })()
     return () => { off = true }
   }, [])
@@ -69,7 +71,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
       circles.current.forEach(c => { const cb = c.getBounds(); if (cb) b.union(cb) })
       m.fitBounds(b, 24)
     }
-  }, [chosen.map(a => `${a.id}:${a.radiusKm}`).join(','), map.current])
+  }, [chosen.map(a => `${a.id}:${a.radiusKm}`).join(','), ready])
 
   const searching = useRef(false)
   async function search() {

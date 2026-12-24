@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchSpot, prefStats, rateColor } from '../src/lib/records'
+import { matchSpot, prefStats, rateColor, spotMarks } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog } from '../src/types'
 
@@ -29,4 +29,14 @@ test('同梱の名所リスト：47県・IDの重なりなし・出典あり', (
   assert.equal((spots as PrefSpots[]).length, 47)
   assert.equal(new Set(all.map(s => s.id)).size, all.length)
   assert.ok(all.every(s => /^https?:\/\//.test(s.src)))
+})
+test('名所の印：ほかの旅行の印と手で付けた印は変えず、手で直した日付は残す。外しても、ほかの旅行で行っていれば残す', () => {
+  const rec = (x: Partial<SpotRecord>): SpotRecord => ({ id: '2:城', pref: 2, visited: true, date: '2026-12-10', fromTrip: 'A', ...x })
+  const hit = (date: string) => ({ id: '2:城', pref: 2, date })
+  assert.deepEqual(spotMarks('A', [], [{ ...hit('2026-12-10'), memo: '雪' }]), [rec({ memo: '雪' })])
+  assert.deepEqual(spotMarks('B', [rec({})], [hit('2026-12-20')]), []) // A の印のまま
+  assert.deepEqual(spotMarks('A', [rec({ fromTrip: undefined })], [hit('2026-12-10')]), []) // 手で付けた印
+  assert.equal(spotMarks('A', [rec({ date: '2026-12-11' })], [hit('2026-12-10')])[0].date, '2026-12-11')
+  assert.deepEqual(spotMarks('A', [rec({})], []).map(r => [r.visited, r.fromTrip]), [[false, undefined]])
+  assert.deepEqual(spotMarks('A', [rec({})], [], [{ ...hit('2026-12-20'), tripId: 'B' }]).map(r => [r.visited, r.date, r.fromTrip]), [[true, '2026-12-20', 'B']])
 })

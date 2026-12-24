@@ -1,8 +1,8 @@
 import { claudeJSON, gsiGeocode, placesCandidates, rakutenVacant, type Candidate, type ClaudeUsage } from '../api/clients'
 import { newId } from '../db'
-import type { Conditions, Day, EventInfo, HotelCandidate, LatLng, MapArea, OfficialInfo, Plan, Settings, Stop, StopKind, Trip } from '../types'
+import type { Conditions, Day, EventInfo, HotelCandidate, Issue, LatLng, MapArea, OfficialInfo, Plan, Settings, Stop, StopKind, Trip } from '../types'
 import { peek, remember } from './live'
-import { PACE_LIMITS, apiCount, coordOf, dropStaleTransit, isNoteOnly, nameOf, scheduleAndValidate } from './schedule'
+import { CHECKIN_BY, PACE_LIMITS, apiCount, coordOf, dropStaleTransit, isNoteOnly, nameOf, scheduleAndValidate } from './schedule'
 import { MAX_DAYS, addDays, daysBetween, dow, shiftTime, toMin, today } from './time'
 import { distanceKm, ensureHomeTravel, ensureOrigin, validCoord } from './geo'
 
@@ -116,10 +116,17 @@ const lodgingStop = (h: Candidate, prev?: Stop): Stop => ({
 export async function assignLodging(s: Settings, c: Conditions, plan: Plan, meter: CostMeter, progress: Progress): Promise<Plan> {
   const days = [...plan.days]
   const now = new Date().toISOString()
+  /** 立ち寄り先の無い日（夜に着く初日など）は、その日の起点（玄関口か前の日の宿）の近くで探す */
+  const startOf = async (i: number): Promise<LatLng | null> => {
+    if (i > 0) { const p = days[i - 1].lodging ?? days[i - 1].stops.at(-1); return p ? coordOf(p) : startOf(i - 1) }
+    await ensureOrigin(s, c)
+    const p = c.origin?.coord ?? days[0].startPoint
+    return validCoord(p) ? p : null
+  }
   for (let i = 0; i < days.length - 1; i++) {
     const d = days[i]
     const last = d.stops.at(-1)
-    const near = last && coordOf(last)
+    const near = last ? coordOf(last) : await startOf(i)
     if (!near) continue
     progress(`${i + 1}日目の宿を選んでいます`)
     const cs = await lodgingCandidates(s, c, near, d.lodgingArea, meter)
@@ -186,12 +193,15 @@ function describeCandidates(pool: Candidate[], dates: string[]) {
   }).join('\n')
 }
 
+/** 着くのが宿に入りたい時刻より後の日（最終日は除く）。回る時間が無いので、立ち寄り先を入れさせない */
+const arrivesLate = (c: Conditions, d: Day) => !!c.end && d.date < c.end.slice(0, 10) && toMin(d.startTime) >= Math.min(toMin(d.endTime), toMin(CHECKIN_BY))
+
 function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, angle: string, areas: MapArea[]) {
   const pace = PACE_LIMITS[c.pace ?? 'standard']
   const w = (p: string) => c.wishes.filter(x => x.priority === p)
   const lines = [
     `観点：${angle}`,
-    `日程：${days.map(d => `${d.date} ${d.startTime}〜${d.endTime}`).join('、')}`,
+    `日程：${days.map(d => (arrivesLate(c, d) ? `${d.date} ${d.startTime}着（宿へ行くだけの日。stops は空にする）` : `${d.date} ${d.startTime}〜${d.endTime}`)).join('、')}`,
     `範囲：${areas.map(a => `${a.name}（中心 ${a.center.lat.toFixed(3)},${a.center.lng.toFixed(3)}、半径${a.radiusKm}km）`).join('、')}`,
     `玄関口（初日の到着・最終日の出発）：${days[0].startPoint.label}（${days[0].startPoint.lat.toFixed(4)},${days[0].startPoint.lng.toFixed(4)}）`,
     `移動手段：${{ train: '電車中心', car: '車', walk_transit: '徒歩と公共交通' }[c.mode ?? 'walk_transit']}`,
@@ -260,6 +270,13 @@ function planToDraft(p: Plan): Draft {
   return { days: p.days.map(d => ({ date: d.date, stops: d.stops.map(s => ({ id: s.placeId, stayMin: s.stayMin, kind: s.kind })), lodgingArea: d.lodgingArea, rainPlan: d.rainPlan })) }
 }
 
+/** 組み直しで直せる見込みのある指摘か。候補に無い必須と、立ち寄り先の無い日の遅れは、何度頼んでも直らない（費用だけかかる） */
+function canRepair(x: Issue, plan: Plan, c: Conditions, pool: CandidatePool) {
+  if (isNoteOnly(x)) return false
+  if (x.kind === 'missing_must') return c.wishes.some(w => w.priority === 'must' && !plan.wishHits[w.id] && pool.wishPlace[w.id])
+  return !(x.kind === 'over_time' && x.dayIndex !== null && !plan.days[x.dayIndex].stops.length)
+}
+
 /** 1案を作る：組み立て→計算→検証→（破綻があれば）組み直し を上限回数まで */
 export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[], pool: CandidatePool, angle: string, meter: CostMeter, progress: Progress): Promise<Plan> {
   await ensureOrigin(s, c)
@@ -278,7 +295,7 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
     progress(`「${angle}」の移動時間と営業時間を確認しています（${attempt + 1}回目）`)
     plan = await scheduleAndValidate(s, c, plan)
     plan.attempts = attempt + 1
-    if (plan.issues.every(isNoteOnly) || attempt >= s.maxRepair) return plan
+    if (!plan.issues.some(x => canRepair(x, plan, c, pool)) || attempt >= s.maxRepair) return plan
     progress(`「${angle}」の破綻を直しています（${plan.issues.length}件）`)
     const fix = `${base}\n\n前回の案：\n${JSON.stringify(planToDraft(plan))}\n\n計算で見つかった破綻：\n${plan.issues.map(i => `- ${i.text}`).join('\n')}\n\n各日の移動時間（分）と空き時間：\n${plan.days.map((d, i) => `${i + 1}日目 移動${d.moveMinutes}分・余り${d.slackMinutes}分・歩行${(d.walkMeters / 1000).toFixed(1)}km`).join('\n')}\n\n破綻を解消した案を同じ形式で出し直してください。必須同士がどうしても両立しない場合も、必須を黙って外さず、入れたまま出してください。`
     try {

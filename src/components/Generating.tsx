@@ -105,7 +105,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
 
   return (
     <section className="page">
-      <h1>プランを作っています</h1>
+      <h1>{unsaved ? 'プランを保存できませんでした' : error ? 'プランを作れませんでした' : partial ? '作れなかった案があります' : needTravel ? '片道の所要時間を入れてください' : 'プランを作っています'}</h1>
       <ol className="log">{log.map((l, i) => <li key={i}>{l}</li>)}</ol>
       {cost && <p className="note">費用の目安：{cost}</p>}
       {needTravel && <div className="box warn-box">

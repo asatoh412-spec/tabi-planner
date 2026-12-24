@@ -49,7 +49,9 @@ async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: 
   if (walk && walk.meters <= walkLimit) return { mode: 'walk', minutes: walk.minutes, meters: walk.meters, polyline: walk.polyline }
   // 公共交通の区間（電車・バス）：Routesの電車モードは日本で使えない（2026-11-12 実測）ため、車の所要時間×1.3＋待ち10分で仮置きし、乗換案内で確認してもらう
   const drive = await route(s, a, b, 'DRIVE')
-  const minutes = drive ? Math.round(drive.minutes * 1.3) + 10 : Math.round((walk?.minutes ?? 60) / 3)
+  // 徒歩も車も経路が無い（船でしか行けない島など）なら、根拠のない分数を置かない。validatePlan が知らせ、調べた便の時刻は入れられる
+  if (!drive && !walk) return { mode: 'train', minutes: 0, transitLinks: transitLinks(aName, bName, a, b, date, hhmm) }
+  const minutes = drive ? Math.round(drive.minutes * 1.3) + 10 : Math.round(walk!.minutes / 3)
   // 所要時間の目安は道路の距離から推定しているが、経路は車道ではないので地図には線を引かない（直線で表示）
   return { mode: 'train', minutes, estimated: true, transitLinks: transitLinks(aName, bName, a, b, date, hhmm) }
 }
@@ -128,7 +130,7 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
     const longLegs = [...d.legs, d.lodgingLeg, d.returnLeg].filter((l): l is Leg => !!l && l.minutes > 180)
     if (longLegs.length) issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：1回の移動が${Math.max(...longLegs.map(l => l.minutes))}分かかる区間がある（場所が離れすぎ。同じ日は近い場所でまとめる）` })
     // 経路が見つからない区間は0分で計算される（船でしか行けない島など）。黙って進めない
-    const noRoute = [...d.legs.map((l, j) => [l, nameOf(d.stops[j])] as const), [d.lodgingLeg, d.lodging && nameOf(d.lodging)] as const, [d.returnLeg, c.origin?.label] as const].filter(([l]) => l && !l.estimated && l.meters === undefined)
+    const noRoute = [...d.legs.map((l, j) => [l, nameOf(d.stops[j]), d.stops[j].transitIn] as const), [d.lodgingLeg, d.lodging && nameOf(d.lodging), d.lodging?.transitIn] as const, [d.returnLeg, c.origin?.label, d.returnTransit] as const].filter(([l, , t]) => l && !l.estimated && l.meters === undefined && !(l.mode === 'train' && t) /* 調べた便の時刻が入っていれば、それで計算している */)
     for (const [, name] of noRoute) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目「${name}」への経路が見つからない（移動時間は0分で計算している。行き方を確かめる）` })
     const visits = d.stops.filter(s => s.kind !== 'meal').length
     if (visits > pace.stops) issues.push({ dayIndex: i, kind: 'pace_count', text: `${i + 1}日目：立ち寄り${visits}か所（${pace.label}の上限${pace.stops}）` })

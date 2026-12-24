@@ -57,6 +57,31 @@ export function prefStats(data: PrefSpots[], spots: SpotRecord[], prefs: PrefRec
   return out
 }
 
+/** 旅行の記録で行った所と一致した名所 */
+export interface SpotHit { id: string; pref: number; date: string; memo?: string }
+/**
+ * 旅行の記録を保存するときに書く名所の印。前にこの旅行から付けた印は外してから付け直す。
+ * 手で付けた印と、ほかの旅行の記録から付いた印は変えない（付け替えると、こちらのチェックを外したときに印ごと消える）。
+ * 自分の印の日付は、あとから手で直したものを残す。
+ * others は、この旅行でチェックを外した所のうち、ほかの旅行の記録では行っている所。印は消さずに、その旅行の印にする
+ */
+export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], others: (SpotHit & { tripId: string })[] = []): SpotRecord[] {
+  const byId = new Map(recs.map(r => [r.id, r]))
+  const marks = new Map<string, SpotRecord>(recs.filter(r => r.fromTrip === tripId).map(r => [r.id, { ...r, visited: false, fromTrip: undefined }]))
+  for (const h of hits) {
+    const cur = byId.get(h.id)
+    const mine = !!cur?.visited && cur.fromTrip === tripId
+    if (cur?.visited && !mine) continue
+    if (mine && marks.get(h.id)?.visited) continue // 同じ名所に2か所が当たったら、先の方のまま
+    marks.set(h.id, { ...(cur ?? { id: h.id, pref: h.pref }), visited: true, date: (mine && cur.date) || h.date, fromTrip: tripId, memo: cur?.memo ?? h.memo })
+  }
+  for (const h of others) {
+    const cur = byId.get(h.id)
+    if (cur?.visited && marks.get(h.id)?.visited === false) marks.set(h.id, { ...cur, date: h.date, fromTrip: h.tripId })
+  }
+  return [...marks.values()]
+}
+
 /** 国土地理院の住所変換で、座標から都道府県コードを求める */
 export async function prefOf(lat: number, lng: number): Promise<number | undefined> {
   try {
