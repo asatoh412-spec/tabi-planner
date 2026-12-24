@@ -123,7 +123,8 @@ export async function assignLodging(s: Settings, c: Conditions, plan: Plan, mete
     if (!near) continue
     progress(`${i + 1}日目の宿を選んでいます`)
     const cs = await lodgingCandidates(s, c, near, d.lodgingArea, meter)
-    const hotels: HotelCandidate[] = cs.map(h => ({ source: 'google', placeId: h.id, fetchedAt: now }))
+    // 楽天の空室は「宿を探し直す」のときだけ調べるので、ここでは前に調べた分を残す（ほかの日の作り直しで消さない）
+    const hotels: HotelCandidate[] = [...cs.map(h => ({ source: 'google' as const, placeId: h.id, fetchedAt: now })), ...d.hotels.filter(h => h.source === 'rakuten')]
     if (d.lodging?.pinned) { days[i] = { ...d, hotels, hotelsFetchedAt: now }; continue }
     const best = [...cs].sort((a, b) => score(b) - score(a))[0]
     days[i] = { ...d, hotels, hotelsFetchedAt: now, lodging: best ? lodgingStop(best, d.lodging) : undefined }
@@ -309,7 +310,7 @@ export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayInde
   const one = draftToPlan(res.data, [{ ...day, returnTransit: undefined }], plan.angle, cands, { ...plan, days: [day] })
   // 固定した場所が返答から抜けていたら、元の順番の位置に戻す
   for (const p of pinned) if (!one.days[0].stops.some(x => x.placeId === p.placeId)) one.days[0].stops.splice(day.stops.indexOf(p), 0, { ...p, transitIn: undefined })
-  const days = plan.days.map((d, i) => (i === dayIndex ? { ...one.days[0], hotels: d.hotels, hotelsFetchedAt: d.hotelsFetchedAt, lodging: d.lodging?.pinned ? d.lodging : undefined } : d))
+  const days = plan.days.map((d, i) => (i === dayIndex ? { ...one.days[0], hotels: d.hotels.filter(h => h.source !== 'rakuten') /* 場所が変わるので、前の場所の空室は残さない */, hotelsFetchedAt: d.hotelsFetchedAt, lodging: d.lodging?.pinned ? d.lodging : undefined } : d))
   const withLodging = await assignLodging(s, c, { ...plan, days }, meter, progress)
   progress('移動時間と営業時間を確認しています')
   return scheduleAndValidate(s, c, { ...withLodging, days: withLodging.days.map((_, i) => dropStaleTransit(plan.days, withLodging.days, i)) })
@@ -370,9 +371,11 @@ export async function fetchOfficialInfo(s: Settings, plan: Plan, meter: CostMete
 
 // ---------- 宿（Google Places の宿泊施設＋予約サイトへのリンク、楽天キーがあれば空室検索も） ----------
 
-export async function fetchHotels(s: Settings, plan: Plan, c: Conditions, meter: CostMeter, progress: Progress): Promise<Plan> {
-  const withGoogle = await assignLodging(s, c, plan, meter, progress)
-  if (!(s.rakutenAppId && s.rakutenAccessKey)) return withGoogle
+/** 楽天の検索に失敗しても Google の候補は返し、failed に理由を入れる */
+export async function fetchHotels(s: Settings, plan: Plan, c: Conditions, meter: CostMeter, progress: Progress): Promise<{ plan: Plan; failed?: string }> {
+  const withGoogle = await assignLodging(s, c, { ...plan, days: plan.days.map(d => ({ ...d, hotels: d.hotels.filter(h => h.source !== 'rakuten') })) }, meter, progress)
+  if (!(s.rakutenAppId && s.rakutenAccessKey)) return { plan: withGoogle }
+  let failed: string | undefined
   const days = [...withGoogle.days]
   for (let i = 0; i < days.length - 1; i++) {
     const p = (days[i].lodging && coordOf(days[i].lodging!)) || (days[i].stops.at(-1) && coordOf(days[i].stops.at(-1)!))
@@ -382,8 +385,8 @@ export async function fetchHotels(s: Settings, plan: Plan, c: Conditions, meter:
       const r = await rakutenVacant(s, p, 3, days[i].date, days[i + 1].date, c.adults ?? 1)
       const now = new Date().toISOString()
       days[i] = { ...days[i], hotels: [...days[i].hotels, ...r.hotels.slice(0, 8).map(h => ({ source: 'rakuten' as const, hotelNo: h.hotelNo, name: h.hotelName, minCharge: h.hotelMinCharge, url: h.planListUrl ?? h.hotelInformationUrl ?? '', fetchedAt: now }))] }
-    } catch (e) { progress(`楽天の空室検索に失敗：${(e as Error).message}`) }
+    } catch (e) { failed ??= (e as Error).message }
     await new Promise(res => setTimeout(res, 1100)) // 楽天の短時間連続アクセス制限への配慮
   }
-  return { ...withGoogle, days }
+  return { failed, plan: { ...withGoogle, days } }
 }

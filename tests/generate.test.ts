@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { claudeJSON, extractJSON } from '../src/api/clients'
-import { CostMeter, buildDaySkeletons, combinePlans, fetchOfficialInfo, gatherCandidates, generatePlan, lodgingCandidates, regenerateDay, timeProblem } from '../src/lib/generate'
-import type { MapArea, Trip } from '../src/types'
+import { CostMeter, buildDaySkeletons, combinePlans, fetchHotels, fetchOfficialInfo, gatherCandidates, generatePlan, lodgingCandidates, regenerateDay, timeProblem } from '../src/lib/generate'
+import { autoGateway } from '../src/lib/geo'
+import type { HotelCandidate, MapArea, Trip } from '../src/types'
 import { at, conditions, day, fakeFetch, place, plan, settings, stop, textReply, toolReply } from './helpers'
 
 const area: MapArea = { id: 'ar', name: '町', center: at(0), radiusKm: 5, minZoom: 0, maxZoom: 0, createdAt: '', tilesSavedAt: null }
@@ -110,4 +111,42 @@ test('重複だけの指摘では、組み直し（費用）に回さず知ら�
   const p = await generatePlan(settings, c1(), [area], p1, 'バランス', new CostMeter(), none)
   assert.deepEqual(p.issues.map(x => x.text), ['1日目に「場所x1」が重複'])
   assert.equal(calls.filter(c => c.url.includes('anthropic')).length, 1)
+})
+test('応答がいつまでも返らないときは、待つのをやめて分かる言葉で失敗にする（Claude は10分、ほかは30秒）', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.fetch = (_u, init) => new Promise((_ok, ng) => init!.signal!.addEventListener('abort', () => ng(new DOMException('', 'AbortError'))))
+  const a = assert.rejects(lodgingCandidates(settings, conditions(), at(77), undefined, new CostMeter()), /Placesから30秒待っても/)
+  t.mock.timers.tick(30000); await a
+  let ended = false
+  const b = assert.rejects(claudeJSON(settings, 's', 'u').finally(() => { ended = true }), /Claudeから10分待っても/)
+  t.mock.timers.tick(599000); await new Promise(r => setImmediate(r))
+  assert.equal(ended, false)
+  t.mock.timers.tick(1000); await b
+})
+const vacant = (name: string): HotelCandidate => ({ source: 'rakuten', name, url: 'https://e', fetchedAt: '2026-12-01T00:00:00Z' })
+const rakuten = { ...settings, rakutenAppId: 'r', rakutenAccessKey: 'k' }
+const twoDays = () => plan([day('2027-02-06', [stop('k1')], { hotels: [vacant('前の空室')] }), day('2027-02-07', [stop('k2')])])
+test('楽天の空室：調べ直すと入れ替わり、失敗したら理由を返して Google の候補は残す', async () => {
+  place('k1', 50); place('k2', 51)
+  const google = { body: { places: [raw('kh', 50)] } }
+  fakeFetch(u => u.includes('rakuten') ? { body: { hotels: [[{ hotelBasicInfo: { hotelNo: 1, hotelName: '新しい空室', hotelMinCharge: 8000, planListUrl: 'https://p' } }, { roomInfo: [] }]] } } : google)
+  const ok = await fetchHotels(rakuten, twoDays(), conditions(), new CostMeter(), none)
+  assert.deepEqual([ok.failed, ok.plan.days[0].hotels.map(h => h.name ?? h.placeId)], [undefined, ['kh', '新しい空室']])
+  fakeFetch(u => u.includes('rakuten') ? { status: 400, body: { error_description: 'wrong id' } } : google)
+  const ng = await fetchHotels(rakuten, twoDays(), conditions(), new CostMeter(), none)
+  assert.match(ng.failed!, /楽天 HTTP 400: wrong id/)
+  assert.deepEqual(ng.plan.days[0].hotels.map(h => h.placeId), ['kh'])
+})
+test('1日だけ作り直しても、ほかの日の楽天の空室は消さない（作り直した日の分は、場所が変わるので消す）', async () => {
+  place('k1', 50); place('k2', 51); place('k3', 52); place('kh', 50)
+  fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-07', stops: [{ id: 'k2', stayMin: 60, kind: 'sight' }] }] })
+    : u.includes('places') ? { body: { places: b.includedType ? [raw('kh', 50)] : [raw('k2', 51)] } } : null)
+  const p = plan([day('2027-02-06', [stop('k1')], { hotels: [vacant('1日目')] }), day('2027-02-07', [stop('k2')], { hotels: [vacant('2日目')] }), day('2027-02-08', [stop('k3')])])
+  const r = await regenerateDay(settings, tripOf(p, conditions({ origin: { label: '駅', coord: at(50) } })), p, 1, [{ ...area, center: at(50) }], new CostMeter(), none)
+  assert.deepEqual(r.days.map(d => d.hotels.filter(h => h.source === 'rakuten').map(h => h.name)), [['1日目'], [], []])
+})
+test('遠い行き先の玄関口：調べた駅の名前と同じものを、近くの別の駅より先に採る', async () => {
+  fakeFetch((u, b) => u.includes('anthropic') ? toolReply('report_gateway', { name: '中央駅', sourceUrl: 'https://e' })
+    : { body: { places: b.textQuery === '家' ? [raw('home', 900)] : [{ ...raw('s1', 2), displayName: { text: '町駅' } }, { ...raw('s2', 40), displayName: { text: '中央駅' } }] } })
+  assert.equal((await autoGateway(settings, area, { home: '家' }))?.label, '中央駅')
 })

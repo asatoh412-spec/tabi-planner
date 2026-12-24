@@ -102,7 +102,9 @@ export async function autoGateway(s: Settings, area: { name: string; center: Lat
           { maxSearches: 3, maxTokens: 3000, tool: { name: 'report_gateway', description: '玄関口を報告する', input_schema: { type: 'object', required: ['name', 'sourceUrl'], properties: { name: { type: 'string', description: '駅名または空港名（例：〇〇駅、〇〇空港）' }, sourceUrl: { type: 'string' } } } } })
         opt.onUsage?.(res.usage)
         const n = res.data.name?.trim()
-        if (n && res.data.sourceUrl) pick = (await near(n, 90, n.includes('空港') ? 'airport' : 'train_station'))[0] ?? (await near(n, 90, ''))[0]
+        // 名前で探しても近くの別の駅が一緒に返ることがあるので、調べた名前と同じものを先に採る
+        const byName = (xs: Awaited<ReturnType<typeof near>>) => xs.find(x => x.name === n) ?? xs.find(x => x.name.includes(n!) || n!.includes(x.name)) ?? xs[0]
+        if (n && res.data.sourceUrl) pick = byName(await near(n, 90, n.includes('空港') ? 'airport' : 'train_station')) ?? byName(await near(n, 90, ''))
       } catch { /* 下の検索に任せる */ }
     }
     if (!pick && opt.plane && homeKm > 500) pick = (await near('空港', 90, 'airport')).find(x => x.name.includes('空港'))

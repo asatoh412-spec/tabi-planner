@@ -1,7 +1,7 @@
 /// <reference types="google.maps" />
 import { useEffect, useRef, useState } from 'react'
 import { getSettings, listAreas, newId, saveArea } from '../db'
-import { gsiGeocode, placesLocate } from '../api/clients'
+import { gsiGeocode, placesLocate, request } from '../api/clients'
 import { isEnter } from '../lib/key'
 import type { LatLng, MapArea } from '../types'
 import { loadGoogleMaps, mapsAuthError } from './Maps'
@@ -11,8 +11,7 @@ const RADII = [2, 5, 10, 20, 30]
 /** 地点の名前を国土地理院の逆ジオコーダーで付ける（町名など）。失敗したら「選んだ地点」 */
 async function nameOf(p: LatLng): Promise<string> {
   try {
-    const r = await fetch(`https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${p.lat}&lon=${p.lng}`)
-    const j = await r.json()
+    const { j } = await request('国土地理院 住所変換', `https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${p.lat}&lon=${p.lng}`)
     return (j?.results?.lv01Nm as string) || '選んだ地点'
   } catch { return '選んだ地点' }
 }

@@ -22,9 +22,10 @@ self.addEventListener('fetch', event => {
     event.respondWith((async () => {
       const c = await caches.open(CACHE)
       const hit = await c.match(req)
-      if (hit) return hit
+      const isPage = r => (r.headers.get('content-type') ?? '').includes('text/html') // 古い版の部品が無くなると、代わりにページが返ることがある
+      if (hit && !isPage(hit)) return hit
       const res = await fetch(req)
-      if (res.ok && res.type === 'basic') c.put(req, res.clone())
+      if (res.ok && res.type === 'basic' && !isPage(res)) c.put(req, res.clone())
       return res
     })())
     return

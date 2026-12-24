@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { checkOpen } from '../src/lib/hours'
-import { addDays, daysBetween, dow, fmtDate, fromMin, toMin } from '../src/lib/time'
+import { addDays, daysBetween, dow, fmtDate, fromMin, jst, toMin } from '../src/lib/time'
 import { showTime } from '../src/lib/schedule'
 import { bookingLinks, transitLinks } from '../src/lib/transit'
 
@@ -18,6 +18,10 @@ test('日付の足し算と日数（月末・年末・うるう日）', () => {
   assert.deepEqual(daysBetween('2027-02-27', '2027-02-27'), ['2027-02-27'])
   assert.equal(dow('2026-12-24'), 4)
   assert.equal(fmtDate('2027-02-06'), '2/6（土）')
+})
+test('保存してある時点は日本時間で出す（朝は日付も変わる）', () => {
+  assert.equal(jst('2026-12-23T22:05:09.000Z'), '2026-12-24 07:05')
+  assert.equal(jst('2026-12-31T15:00:00Z'), '2027-01-01 00:00')
 })
 test('時刻の表示：推定は15分に丸めて「頃」、24時以降は「翌」', () => {
   assert.equal(showTime('09:07', true), '09:00頃')

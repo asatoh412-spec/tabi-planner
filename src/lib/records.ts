@@ -1,4 +1,5 @@
 // 旅の記録：名所の制覇率と、県ごとの関わりの深さ（経県値）を計算する
+import { request } from '../api/clients'
 import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog } from '../types'
 
 export const LEVELS: { v: PrefLevel; label: string; short: string }[] = [
@@ -25,7 +26,8 @@ export const rateColor = (r: number) => [...RATE_STEPS].reverse().find(s => r >=
 let spotData: Promise<PrefSpots[]> | null = null
 /** 同梱の名所リスト（出典付き。初めて開いたときに読み込む） */
 export function loadSpots(): Promise<PrefSpots[]> {
-  if (!spotData) spotData = import('../data/spots.json').then(m => m.default as PrefSpots[])
+  // 失敗は覚えておかない（次に開いたときに読み直せるように）
+  if (!spotData) spotData = import('../data/spots.json').then(m => m.default as PrefSpots[]).catch(e => { spotData = null; throw e })
   return spotData
 }
 
@@ -58,8 +60,7 @@ export function prefStats(data: PrefSpots[], spots: SpotRecord[], prefs: PrefRec
 /** 国土地理院の住所変換で、座標から都道府県コードを求める */
 export async function prefOf(lat: number, lng: number): Promise<number | undefined> {
   try {
-    const r = await fetch(`https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${lat}&lon=${lng}`)
-    const j = await r.json()
+    const { j } = await request('国土地理院 住所変換', `https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${lat}&lon=${lng}`)
     const cd = String(j?.results?.muniCd ?? '')
     if (!cd) return undefined
     const code = parseInt(cd.padStart(5, '0').slice(0, 2), 10)

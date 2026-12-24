@@ -20,9 +20,11 @@ export default function Records() {
   const [pref, setPref] = useState<number | null>(null)
   const [logTrip, setLogTrip] = useState<string | null>(null)
   const reload = async () => { setSpots(await listSpotRecs()); setPrefs(await listPrefRecs()); setLogs(await listTripLogs()); setTrips(await listTrips()) }
-  useEffect(() => { loadSpots().then(setData); reload() }, [])
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { loadSpots().then(setData, () => setFailed(true)); reload() }, [])
   useEffect(() => { try { localStorage.setItem('tabi-rec-mode', mode) } catch { /* 保存できなくても続行 */ } }, [mode])
   const stats = useMemo(() => (data ? prefStats(data, spots, prefs, logs) : new Map<number, PrefStat>()), [data, spots, prefs, logs])
+  if (failed) throw new Error('名所リストを読み込めませんでした') // App の LoadGuard が案内を出す
   if (!data) return <section className="page"><p className="note">名所リストを読み込んでいます…</p></section>
 
   if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={() => setPref(null)} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
@@ -108,7 +110,7 @@ function PrefDetail({ p, stat, recs, rec, logs, onBack, onChange, onLocal }: { p
     const cur = byId.get(id) ?? { id, pref: p.code, visited: false }
     const next = { ...cur, ...patch }
     onLocal(next) // 画面はすぐ変える
-    await saveSpotRec(next)
+    try { await saveSpotRec(next) } catch { onChange() } // 残せなかったら、画面も保存されている状態に戻す（知らせは App が出す）
   }
   const setLevel = async (v: PrefLevel) => { await savePrefRec({ code: p.code, memo, level: v }); onChange() }
   const myLogs = logs.filter(l => l.items.some(i => i.pref === p.code) || l.extraPrefs?.some(x => x.code === p.code))
@@ -181,6 +183,9 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
 
   async function save() {
     setBusy(true); setSaved(false); setMsg('行った場所の県を調べています…')
+    try { await saveAll() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
+  }
+  async function saveAll() {
     const out: TripLogItem[] = []
     const matched: string[] = []
     // この旅行の記録から付けた名所のチェックは、いったん外してから付け直す
@@ -208,7 +213,6 @@ function TripRecorder({ trip, data, log, recs, onBack, onSaved }: { trip: Trip; 
     }
     await saveTripLog({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() })
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）
-    setBusy(false)
     const noPref = out.filter(x => x.visited && !x.pref).length
     if (!matched.length && !noPref) { onBack(); return }
     setSaved(true)
@@ -274,7 +278,7 @@ function Backup({ onImported }: { onImported: () => void }) {
       }}>書き出す</button>
       <label className="filebtn">読み込む<input type="file" accept="application/json,.json" onChange={async e => {
         const f = e.target.files?.[0]; if (!f) return
-        try { const x = JSON.parse(await f.text()); if (x?.kind !== 'tabi-records') throw new Error(); await importRecords(x); setMsg('読み込みました（同じ名所・旅行の記録は読み込んだ方で上書き）'); onImported() } catch { setMsg('読み込めませんでした（このアプリで書き出したファイルか確認してください）') }
+        try { const x = JSON.parse(await f.text()); if (x?.kind !== 'tabi-records') throw new Error(); await importRecords(x); setMsg('読み込みました（同じ名所・旅行の記録は読み込んだ方で上書き）'); onImported() } catch (err) { setMsg((err as Error).name === 'QuotaExceededError' ? '空き容量が足りず、読み込めませんでした（記録は読み込む前のままです）' : '読み込めませんでした（このアプリで書き出したファイルか確認してください）') }
         e.target.value = ''
       }} /></label>
     </div>

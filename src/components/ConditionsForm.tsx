@@ -82,9 +82,12 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
     if (c.origin && c.originAuto && c.originAutoFor === key) return
     let stale = false
     setGwBusy(true)
-    const timer = setTimeout(() => getSettings().then(st => autoGateway(st, first, { home: c.home ?? st.home, plane: !!c.plane })).then(o => { if (!stale && o) setC(x => ({ ...x, ...(x.origin?.placeId !== o.placeId ? { homeTravelEst: null, homeTravelSource: null } : {}), origin: o, originAuto: true, originAutoFor: key })) }).catch(() => {}).finally(() => { if (!stale) setGwBusy(false) }), 1200)
+    const timer = setTimeout(() => getSettings().then(st => autoGateway(st, first, { home: c.home ?? st.home, plane: !!c.plane })).then(o => { if (!stale && o) setC(x => (x.origin && !x.originAuto ? x /* 選んでいる間に手で決めたものは変えない */ : { ...x, ...(x.origin?.placeId !== o.placeId ? { homeTravelEst: null, homeTravelSource: null } : {}), origin: o, originAuto: true, originAutoFor: key })) }).catch(() => {}).finally(() => { if (!stale) setGwBusy(false) }), 1200)
     return () => { stale = true; clearTimeout(timer); setGwBusy(false) }
   }, [c.areaIds.join(','), areas.length, c.home, c.plane])
+
+  // 選び直している間に作ると、前の玄関口（または玄関口なし）で作ってしまう
+  const gwWait = gwBusy && (!c.origin || !!c.originAuto)
 
   async function findOrigin() {
     setOriginMsg(''); setOriginCands([])
@@ -145,7 +148,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
 
         <DestinationPicker areaIds={c.areaIds} onChange={ids => upd({ areaIds: ids })} />
       {c.origin && !gwEdit
-        ? <p>玄関口：<b>{c.origin.label}</b>{gwBusy ? <span className="note">（選び直しています…）</span> : c.originAuto && <span className="note">（行き先から自動で選びました）</span>} <button className="link small" onClick={() => { setOriginMsg(''); setGwEdit(true) }}>変える</button></p>
+        ? <p>玄関口：<b>{c.origin.label}</b>{gwWait ? <span className="note">（選び直しています…）</span> : c.originAuto && <span className="note">（行き先から自動で選びました）</span>} <button className="link small" onClick={() => { setOriginMsg(''); setGwEdit(true) }}>変える</button></p>
         : <><label>現地の玄関口（初日に着き、最終日に出る駅・空港など）</label>
       <div className="row">
         <input value={originQ} onChange={e => setOriginQ(e.target.value)} placeholder="例：田沢湖駅、弘前市表町1-1" />
@@ -239,7 +242,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         <h1>この内容で作ります</h1>
         {problem && <p className="err">{problem}</p>}
         <dl className="summary">
-          <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => setStep(0)}>変える</button></dd>
+          <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => setStep(0)}>変える</button></dd>
           <dt>日程</dt><dd>{fmtD(c.start)}〜{fmtD(c.end)}・{c.startBasis === 'home' ? `家を${c.start?.slice(11, 16) ?? ''}に出る` : `玄関口に${c.start?.slice(11, 16) ?? ''}着`}・{c.endBasis === 'home' ? `家に${c.end?.slice(11, 16) ?? ''}着` : `玄関口を${c.end?.slice(11, 16) ?? ''}発`} <button className="link small" onClick={() => setStep(1)}>変える</button></dd>
           <dt>移動</dt><dd>{({ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' } as Record<string, string>)[c.mode ?? ''] ?? 'おまかせ'}・{c.pace ? PACE_LIMITS[c.pace].label : 'ペースおまかせ'}</dd>
           <dt>希望</dt><dd>{c.wishes.length ? c.wishes.map(w => `${PRI.find(p => p.v === w.priority)!.label}：${w.text}`).join('、') : 'おまかせ'} <button className="link small" onClick={() => setStep(2)}>変える</button></dd>
@@ -260,7 +263,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         {step === 3 && <button onClick={async () => { const n = prompt('この条件の名前'); if (n) { await savePreset({ id: newId(), name: n, conditions: c, savedAt: new Date().toISOString() }); setPresets(await listPresets()) } }}>よく使う条件に保存</button>}
         {step < 3
           ? <button className="primary" disabled={!canNext} onClick={() => setStep(step + 1)}>{step === 0 && !c.areaIds.length ? '行き先を選んでください' : '次へ'}</button>
-          : <button className="primary" disabled={!c.areaIds.length || !!problem} onClick={() => onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })}>プランを作る</button>}
+          : <button className="primary" disabled={!c.areaIds.length || !!problem || gwWait} onClick={() => onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })}>{gwWait ? '玄関口を選択中…' : 'プランを作る'}</button>}
       </div>
     </section>
   )

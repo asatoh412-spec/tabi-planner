@@ -2,11 +2,22 @@ import type { LatLng, Settings } from '../types'
 
 // すべてブラウザから直接呼ぶ（2026-11-09 にCORSプリフライトが通ることを確認済み）
 
-/** 呼び出しと応答の読み取り。つながらないとき・応答がJSONでないとき（502のHTML、途中で切れた本文）を、どのAPIの失敗か分かる言葉にする */
-async function request(name: string, url: string, init?: RequestInit) {
-  let r: Response
-  try { r = await fetch(url, init) } catch { throw new Error(`${name}につながりませんでした（通信の状態を確認してください）`) }
-  try { return { r, j: await r.json() } } catch { throw new Error(`${name} HTTP ${r.status}：応答を読み取れませんでした`) }
+/** 応答を待つ長さ（秒）。Claude は長い返答やウェブ検索で何分もかかるので、公式の TypeScript SDK の既定と同じ10分 */
+const WAIT_SEC = 30, CLAUDE_WAIT_SEC = 600
+
+/**
+ * 呼び出しと応答の読み取り。つながらないとき・いつまでも返らないとき・応答がJSONでないとき（502のHTML、途中で切れた本文）を、
+ * どのAPIの失敗か分かる言葉にする。待つ長さを決めないと、電波の弱い所で「計算中」のまま操作を受け付けなくなる
+ */
+export async function request(name: string, url: string, init?: RequestInit, waitSec = WAIT_SEC) {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), waitSec * 1000)
+  const late = () => new Error(`${name}から${waitSec < 60 ? `${waitSec}秒` : `${waitSec / 60}分`}待っても応答がありませんでした（通信の状態を確認して、もう一度試してください）`)
+  try {
+    let r: Response
+    try { r = await fetch(url, { ...init, signal: ctl.signal }) } catch { throw ctl.signal.aborted ? late() : new Error(`${name}につながりませんでした（通信の状態を確認してください）`) }
+    try { return { r, j: await r.json() } } catch { throw ctl.signal.aborted ? late() : new Error(`${name} HTTP ${r.status}：応答を読み取れませんでした`) }
+  } finally { clearTimeout(timer) }
 }
 
 export async function gsiGeocode(address: string): Promise<{ title: string; coord: LatLng }[]> {
@@ -51,7 +62,7 @@ export async function claudeMessage(s: Settings, prompt: string, maxTokens = 64)
       'anthropic-dangerous-direct-browser-access': 'true',
     },
     body: JSON.stringify({ model: s.claudeModel, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
-  })
+  }, CLAUDE_WAIT_SEC)
   if (!r.ok) throw new Error(`Claude HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return j as { content: { type: string; text?: string }[]; usage: { input_tokens: number; output_tokens: number } }
 }
@@ -197,7 +208,7 @@ async function callClaude(s: Settings, body: Record<string, unknown>) {
       'anthropic-dangerous-direct-browser-access': 'true',
     },
     body: JSON.stringify(body),
-  })
+  }, CLAUDE_WAIT_SEC)
   if (!r.ok) throw new Error(`Claude HTTP ${r.status}: ${j?.error?.message ?? ''}`)
   return j as ClaudeResp
 }

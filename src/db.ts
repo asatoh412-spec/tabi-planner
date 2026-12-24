@@ -28,6 +28,29 @@ const dbp = openDB<TabiDB>('tabi', 2, {
   },
 })
 
+/**
+ * 保存できない・保存領域を開けないことの知らせ（App が画面の上に出す）。
+ * 書き込みの失敗は、画面では変わったように見えて残っていないので、黙っていると後で気付くことになる
+ */
+export let dbProblem = ''
+const report = (msg: string) => { dbProblem = msg; dispatchEvent(new Event('tabi-db-problem')) }
+export const clearDbProblem = () => { dbProblem = '' }
+const why = (e: unknown) => `（${(e as Error)?.name === 'QuotaExceededError' ? '空き容量が足りません' : (e as Error)?.message ?? '理由は不明'}）`
+let opened = true
+dbp.catch(e => { opened = false; report(`端末の保存領域を開けませんでした${why(e)}。旅行や記録が出ていなくても、消えたとは限りません。端末の空き容量を確かめて、開き直してください`) })
+/** 書き込みはここを通す */
+async function write<T>(f: (db: Awaited<typeof dbp>) => Promise<T>): Promise<T> {
+  try {
+    const r = await f(await dbp)
+    if (dbProblem) report('') // また保存できるようになったら、知らせを消す
+    return r
+  } catch (e) {
+    const msg = `端末に保存できませんでした${why(e)}。今の変更は残っていません`
+    if (opened) report(msg)
+    throw new Error(msg)
+  }
+}
+
 export const defaultSettings: Settings = {
   googleKey: '', anthropicKey: '', rakutenAppId: '', rakutenAccessKey: '',
   claudeModel: 'claude-sonnet-5-5', maxRepair: 3,
@@ -40,21 +63,21 @@ export async function getSettings(): Promise<Settings> {
   currentGoogleKey = s.googleKey
   return s
 }
-export async function saveSettings(s: Settings) { await (await dbp).put('settings', s, 'main'); currentGoogleKey = s.googleKey }
+export async function saveSettings(s: Settings) { await write(db => db.put('settings', s, 'main')); currentGoogleKey = s.googleKey }
 
 export async function listAreas() { return (await dbp).getAll('areas') }
-export async function saveArea(a: MapArea) { await (await dbp).put('areas', a) }
-export async function deleteArea(id: string) { await (await dbp).delete('areas', id) }
+export async function saveArea(a: MapArea) { await write(db => db.put('areas', a)) }
+export async function deleteArea(id: string) { await write(db => db.delete('areas', id)) }
 
 export async function listTrips() { return (await dbp).getAll('trips') }
-export async function saveTrip(t: Trip) { await (await dbp).put('trips', t) }
+export async function saveTrip(t: Trip) { await write(db => db.put('trips', t)) }
 export async function getTrip(id: string) { return (await dbp).get('trips', id) }
-export async function deleteTrip(id: string) { await (await dbp).delete('trips', id) }
+export async function deleteTrip(id: string) { await write(db => db.delete('trips', id)) }
 export async function getArea(id: string) { return (await dbp).get('areas', id) }
 
 export async function listPresets() { return (await dbp).getAll('presets') }
-export async function savePreset(p: Preset) { await (await dbp).put('presets', p) }
-export async function deletePreset(id: string) { await (await dbp).delete('presets', id) }
+export async function savePreset(p: Preset) { await write(db => db.put('presets', p)) }
+export async function deletePreset(id: string) { await write(db => db.delete('presets', id)) }
 
 /** Placesの座標は取得から30日で消す（Google規約） */
 export async function purgeExpiredGoogleCoords() {
@@ -78,13 +101,13 @@ export async function purgeExpiredGoogleCoords() {
 }
 
 export async function listSpotRecs() { return (await dbp).getAll('spotRecs') }
-export async function saveSpotRec(r: SpotRecord) { await (await dbp).put('spotRecs', r) }
-export async function deleteSpotRec(id: string) { await (await dbp).delete('spotRecs', id) }
+export async function saveSpotRec(r: SpotRecord) { await write(db => db.put('spotRecs', r)) }
+export async function deleteSpotRec(id: string) { await write(db => db.delete('spotRecs', id)) }
 export async function listPrefRecs() { return (await dbp).getAll('prefRecs') }
-export async function savePrefRec(r: PrefRecord) { await (await dbp).put('prefRecs', r) }
+export async function savePrefRec(r: PrefRecord) { await write(db => db.put('prefRecs', r)) }
 export async function listTripLogs() { return (await dbp).getAll('tripLogs') }
-export async function saveTripLog(l: TripLog) { await (await dbp).put('tripLogs', l) }
-export async function deleteTripLog(id: string) { await (await dbp).delete('tripLogs', id) }
+export async function saveTripLog(l: TripLog) { await write(db => db.put('tripLogs', l)) }
+export async function deleteTripLog(id: string) { await write(db => db.delete('tripLogs', id)) }
 
 /** 記録の書き出し・読み込み（別の端末へ移す・控えを取る）。キーは含めない */
 export async function exportRecords() {

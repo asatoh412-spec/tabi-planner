@@ -68,7 +68,7 @@ export default function Settings() {
       <label>楽天 アプリID<input value={s.rakutenAppId} onChange={set('rakutenAppId')} autoComplete="off" /></label>
       <label>楽天 アクセスキー<input type="password" value={s.rakutenAccessKey} onChange={set('rakutenAccessKey')} autoComplete="off" /></label>
       <div className="row">
-        <button onClick={async () => { await saveSettings(s); setSaved(true) }}>保存</button>
+        <button onClick={async () => { setSaved(false); await saveSettings(s); setSaved(true) }}>保存</button>
         <button className="primary" disabled={busy} onClick={runTests}>{busy ? '確認中…' : '保存して接続テスト'}</button>
         {saved && <span className="note">保存しました</span>}
       </div>
@@ -94,7 +94,7 @@ export default function Settings() {
 }
 
 /** 設定（キー・いつもの条件）を別の端末に移す。文字列にして、移す先で貼り付ける */
-function Transfer({ current, onImport }: { current: S; onImport: (s: S) => void }) {
+function Transfer({ current, onImport }: { current: S; onImport: (s: S) => Promise<void> }) {
   const [code, setCode] = useState('')
   const [inp, setInp] = useState('')
   const [msg, setMsg] = useState('')
@@ -109,7 +109,11 @@ function Transfer({ current, onImport }: { current: S; onImport: (s: S) => void 
     </div>
     {code && <textarea readOnly value={code} rows={3} onFocus={e => e.target.select()} />}
     <label>読み込む<textarea value={inp} onChange={e => setInp(e.target.value)} rows={3} placeholder="tabi1:… を貼り付け" /></label>
-    <button disabled={!inp.trim()} onClick={() => { try { const x = dec(inp) as S; if (typeof x !== 'object' || !('googleKey' in x)) throw new Error(); onImport({ ...current, ...x }); setInp(''); setMsg('読み込みました') } catch { setMsg('読み込めませんでした（文字列が途中で切れていないか確認してください）') } }}>読み込む</button>
+    <button disabled={!inp.trim()} onClick={async () => {
+      let x: S
+      try { x = dec(inp) as S; if (typeof x !== 'object' || !('googleKey' in x)) throw new Error() } catch { setMsg('読み込めませんでした（文字列が途中で切れていないか確認してください）'); return }
+      try { await onImport({ ...current, ...x }); setInp(v => (v === inp ? '' : v)); setMsg('読み込みました') } catch (e) { setMsg((e as Error).message) }
+    }}>読み込む</button>
     {msg && <p className="note">{msg}</p>}
   </div>
 }

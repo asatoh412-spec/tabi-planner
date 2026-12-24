@@ -7,7 +7,7 @@ import { fetchLive, googleKey, peek, remember, useLive } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
 import { CHECKIN_BY, PACE_LIMITS, coordOf, dropStaleTransit, nameOf, scheduleAndValidate, showTime } from '../lib/schedule'
-import { fmtDate, fromMin, shiftTime, toMin } from '../lib/time'
+import { fmtDate, fromMin, jst, shiftTime, toMin } from '../lib/time'
 import { bookingLinks, transitLinks } from '../lib/transit'
 import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip } from '../types'
 import { GoogleRouteMap, PLAN_COLORS } from './Maps'
@@ -33,14 +33,18 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
   const [sel, setSel] = useState<string>('')
   const [busy, setBusy] = useState('')
   const [note, setNote] = useState('')
+  const [gone, setGone] = useState(false)
 
   useEffect(() => {
     let off = false
-    const load = () => getTrip(tripId).then(t => { if (t && !off) { t = { ...t, conditions: normalizeConditions(t.conditions) }; setTrip(t); setSel(s => s || (t!.adoptedPlanId ?? t!.plans[0]?.id ?? '')) } })
+    const load = () => getTrip(tripId).then(t => { if (!off) setGone(!t); if (t && !off) { t = { ...t, conditions: normalizeConditions(t.conditions) }; setTrip(old => (old && JSON.stringify(old) === JSON.stringify(t) ? old /* 同じなら描き直さない（地図を読み込み直さないため） */ : t!)); setSel(s => (s === 'compare' ? t!.plans.length > 1 : t!.plans.some(p => p.id === s)) ? s : (t!.adoptedPlanId ?? t!.plans[0]?.id ?? '')) } })
     load()
     const job = jobs.get(tripId)
     if (job) { setBusy('前の操作の続きをしています'); job.then(async n => { await load(); if (!off) { setBusy(''); setNote(n) } }) }
-    return () => { off = true }
+    // ほかのタブで変えたり消したりしたものを、この画面に戻ったときに読み直す（計算中は、終わったときの保存に任せる）
+    const back = () => { if (document.visibilityState === 'visible' && !jobs.has(tripId)) load() }
+    addEventListener('focus', back); document.addEventListener('visibilitychange', back)
+    return () => { off = true; removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
   }, [tripId])
 
   /**
@@ -64,13 +68,23 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
     let result = ''
     setBusy(label); setNote('')
     const meter = new CostMeter()
-    try { await fn(meter, m => setBusy(m)); result = `完了：${meter.summary()}` } catch (e) { result = `失敗：${(e as Error).message}` }
+    try {
+      // 並べて開いたほかのタブで予定が変わっていたら、画面の古い予定で上書きせず、読み直してから操作してもらう
+      const cur = await getTrip(tripId)
+      if (!cur) { setGone(true); throw new Error('この旅行は、ほかの画面（タブ）で削除されています') }
+      if (JSON.stringify(cur.plans) !== JSON.stringify(trip!.plans)) {
+        setTrip({ ...cur, conditions: normalizeConditions(cur.conditions) })
+        setSel(x => (x === 'compare' || cur.plans.some(p => p.id === x) ? x : cur.plans[0]?.id ?? ''))
+        throw new Error('ほかの画面（タブ）で予定が変わっていたので、読み直しました。もう一度操作してください')
+      }
+      await fn(meter, m => setBusy(m)); result = `完了：${meter.summary()}` } catch (e) { result = `失敗：${(e as Error).message}` }
     jobs.delete(tripId)
     end(result)
     setNote(result)
     setBusy('')
   }
 
+  if (gone) return <section className="page"><button className="link" onClick={onBack}>← 旅行一覧</button><p className="note">この旅行は削除されています。</p></section>
   if (!trip) return <section className="page"><p className="note">読み込み中…</p></section>
   const plan = trip.plans.find(p => p.id === sel)
   const c = trip.conditions
@@ -103,7 +117,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       })} />
       {trip.events.length > 0 && <details className="box">
         <summary>見頃・イベント（{trip.events.length}件）</summary>
-        <ul>{trip.events.map((e, i) => <li key={i}>{e.title}{e.period && `（${e.period}）`}{e.place && `・${e.place}`} <a href={e.sourceUrl} target="_blank" rel="noreferrer">出典</a> <span className="note">{e.checkedAt.slice(0, 10)}確認</span></li>)}</ul>
+        <ul>{trip.events.map((e, i) => <li key={i}>{e.title}{e.period && `（${e.period}）`}{e.place && `・${e.place}`} <a href={e.sourceUrl} target="_blank" rel="noreferrer">出典</a> <span className="note">{jst(e.checkedAt).slice(0, 10)}確認</span></li>)}</ul>
       </details>}
 
       <div className="tabs-inline">
@@ -151,8 +165,9 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
         })}
         onHotels={() => run('宿を探しています', async (m, pr) => {
           const s = await getSettings()
-          const p = await fetchHotels(s, plan, c, m, pr)
+          const { plan: p, failed } = await fetchHotels(s, plan, c, m, pr)
           await replacePlan(await scheduleAndValidate(s, c, { ...p, days: p.days.map((_, i) => dropStaleTransit(plan.days, p.days, i)) }))
+          if (failed) throw new Error(`楽天の空室を調べられませんでした（${failed}）。Googleの宿の候補は更新しました`)
         })}
         onRegenDay={i => run(`${i + 1}日目を作り直しています`, async (m, pr) => {
           const s = await getSettings(); const areas = (await listAreas()).filter(a => c.areaIds.includes(a.id))
@@ -180,12 +195,16 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   const day = plan.days[Math.min(di, plan.days.length - 1)]
   useLive(day.lodging?.placeId) // 宿の名前が取れたら描き直す
   const [, redraw] = useState(0)
+  const [preparing, setPreparing] = useState(false)
   /** 印刷は全日程を1枚にするので、まだ開いていない日の場所の名前も取ってから印刷する（開き直した旅行では、今の日の分しか取っていない） */
   async function print() {
     const all = plan.days.flatMap(d => [...d.stops, ...(d.lodging ? [d.lodging] : [])])
     // 名前が揃っていれば待たずに印刷する。揃っていても印刷の表は描き直す（名前が取れたときに描き直されるのは、画面の各行だけのため）
-    if (!all.every(x => peek(x.placeId))) await Promise.all(all.map(x => fetchLive(x.placeId)))
-    flushSync(() => redraw(n => n + 1))
+    if (!all.every(x => peek(x.placeId))) { setPreparing(true); await Promise.all(all.map(x => fetchLive(x.placeId))) }
+    flushSync(() => { setPreparing(false); redraw(n => n + 1) })
+    // 控えとして使えないものを、気付かないまま持って行かないように知らせる
+    const noName = all.filter(x => !x.official && !peek(x.placeId)).length
+    if (noName && !confirm(`場所の名前を${noName}か所取れませんでした（圏外など）。名前の無いまま印刷しますか？`)) return
     window.print()
   }
   const c = trip.conditions
@@ -225,12 +244,13 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
             <button disabled={busy} onClick={onOfficial}>公式サイトの情報を取得</button>
             <button disabled={busy} onClick={onHotels}>宿を探し直す</button>
             <button disabled={busy} onClick={() => onRegenDay(di)}>{di + 1}日目だけ作り直す</button>
-            <button onClick={print}>印刷・PDFで保存</button>
+            <button disabled={preparing} onClick={print}>印刷・PDFで保存</button>
             <button className="danger" onClick={onDelete}>この案を削除</button>
           </div>
         </details>
       </div>
 
+      {preparing && <p className="busy">印刷の準備をしています（場所の名前を取っています）</p>}
       <div className="day-tabs">
         {plan.days.map((d, i) => <button key={d.date} className={i === di ? 'on' : ''} onClick={() => setDi(i)}><small>{i + 1}日目</small>{fmtDate(d.date)}</button>)}
       </div>
@@ -328,7 +348,7 @@ function StopItem({ stop, leg, index, count, busy, dayIssues, onPin, onMove, onR
       {open && <div className="stop-body">
         {o && <div className="official">
           {o.hours && <p>営業時間：{o.hours}</p>}{o.closed && <p>休み：{o.closed}</p>}{o.fee && <p>料金：{o.fee}</p>}{o.highlight && <p>見どころ：{o.highlight}</p>}
-          <p className="note">{o.sourceUrl ? <a href={o.sourceUrl} target="_blank" rel="noreferrer">出典</a> : '出典なし'}・{o.checkedAt.slice(0, 10)}確認{o.needsCheck && <span className="badge warn">要確認</span>}</p>
+          <p className="note">{o.sourceUrl ? <a href={o.sourceUrl} target="_blank" rel="noreferrer">出典</a> : '出典なし'}・{jst(o.checkedAt).slice(0, 10)}確認{o.needsCheck && <span className="badge warn">要確認</span>}</p>
         </div>}
         {live?.photos && live.photos.length > 0 && <div className="photos">{live.photos.map(ph => <figure key={ph.name}><img src={photoUrl(googleKey(), ph.name, 600)} alt="" loading="lazy" /><figcaption>{ph.authorUri ? <a href={ph.authorUri} target="_blank" rel="noreferrer">{ph.author}</a> : ph.author}</figcaption></figure>)}</div>}
         {live && <div className="google">
@@ -468,7 +488,7 @@ function Hotels({ day, next, adults, busy, onPick }: { day: Day; next: Day; adul
     {rakuten.length > 0 && <>
       <h3>楽天トラベルの空室</h3>
       <ul className="list">{rakuten.map(h => <li key={h.hotelNo}><a href={h.url} target="_blank" rel="noreferrer">{h.name}</a><span className="note">{h.minCharge ? `${h.minCharge.toLocaleString()}円〜` : ''}</span></li>)}</ul>
-      <p className="note">{day.hotelsFetchedAt!.slice(0, 16).replace('T', ' ')} 時点の空き状況</p>
+      <p className="note">{jst(rakuten[0].fetchedAt)} 時点の空き状況</p>
       <p className="credit"><a href="https://developers.rakuten.com/" target="_blank" rel="noreferrer">Supported by Rakuten Developers</a></p>
     </>}
     {day.lodgingArea && <p className="note">エリアで探す（{areaWord}）：{bookingLinks(day.lodgingArea, day.date, next.date, adults).map(l => <a key={l.url} className="bk" href={l.url} target="_blank" rel="noreferrer">{l.label}</a>)}</p>}

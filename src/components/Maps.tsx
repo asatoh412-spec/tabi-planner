@@ -13,16 +13,19 @@ let gmapsPromise: Promise<void> | null = null
 export let mapsAuthError = ''
 export function loadGoogleMaps(key: string) {
   if (gmapsPromise) return gmapsPromise
-  gmapsPromise = new Promise((resolve, reject) => {
+  gmapsPromise = new Promise<void>((resolve, reject0) => {
+    // 失敗したら覚えておかない（次に地図を出すときに読み込み直せるように）。いつまでも返らないときも失敗にする
+    const reject = () => { gmapsPromise = null; clearTimeout(timer); reject0(new Error('Google地図を読み込めませんでした')) }
+    const timer = setTimeout(reject, 30000)
     const cb = '__gmapsReady'
     const w = window as unknown as Record<string, unknown>
     w.gm_authFailure = () => { mapsAuthError = 'Google地図の読み込みがキーの設定で拒否されました。Google Cloud の「認証情報」で、このキーの「APIの制限」に Maps JavaScript API が入っているか、「ウェブサイトの制限」に https://tabi-planner.pages.dev/* が入っているかを確認してください。'; window.dispatchEvent(new Event('gmaps-auth-failure')) }
     // loading=async では、コールバックの時点で地図の部品が揃っているとは限らないので、使う部品を明示して読み込む
-    w[cb] = () => { Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('marker')]).then(() => resolve(), e => { gmapsPromise = null; reject(e) }) }
+    w[cb] = () => { Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('marker')]).then(() => { clearTimeout(timer); resolve() }, reject) }
     const sc = document.createElement('script')
     sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&language=ja&region=JP&v=weekly&loading=async&callback=${cb}`
     sc.async = true
-    sc.onerror = () => { gmapsPromise = null; reject(new Error('Google地図を読み込めませんでした')) }
+    sc.onerror = reject
     document.head.appendChild(sc)
   })
   return gmapsPromise

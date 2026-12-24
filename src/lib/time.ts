@@ -15,4 +15,6 @@ export const daysBetween = (a: string, b: string) => {
 }
 const W = ['日', '月', '火', '水', '木', '金', '土']
 export const fmtDate = (date: string) => { const [, m, d] = date.split('-').map(Number); return `${m}/${d}（${W[dow(date)]}）` }
-export const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10)
+/** 保存してある時点（UTCのISO形式）を日本時間の 'YYYY-MM-DD HH:mm' にする。そのまま切り出すと9時間ずれ、朝は日付も前の日になる */
+export const jst = (iso: string) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')
+export const today = () => jst(new Date().toISOString()).slice(0, 10)

@@ -1,10 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react'
 import AreaPicker from './components/AreaPicker'
 import ConditionsForm, { type StartRequest } from './components/ConditionsForm'
 import Generating from './components/Generating'
 import Settings from './components/Settings'
 import TripView from './components/TripView'
-import { deleteTrip, listAreas, listTrips, purgeExpiredGoogleCoords } from './db'
+import { clearDbProblem, dbProblem, deleteTrip, listAreas, listTrips, purgeExpiredGoogleCoords } from './db'
 import TripCard from './components/TripCard'
 const Records = lazy(() => import('./components/Records'))
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
@@ -15,8 +15,19 @@ type View =
   | { k: 'new'; initial?: { name: string; conditions: Conditions; withEvents?: boolean } }
   | { k: 'gen'; req: StartRequest } | { k: 'trip'; id: string }
 
+/** 記録の画面は後から読み込むので、圏外や、新しい版に替わった直後は読み込めないことがある。そのままだと画面全体が白くなる */
+class LoadGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    return this.state.failed
+      ? <section className="page"><p className="err">この画面を読み込めませんでした。圏外か、アプリが新しい版に替わったところです。つながる所で読み込み直してください。</p><button className="primary" onClick={() => location.replace('/?tab=records')}>読み込み直す</button></section>
+      : this.props.children
+  }
+}
+
 function Trips({ open, create, draft, resume, making, failed }: { open: (id: string) => void; create: () => void; draft: StartRequest | null; resume: () => void; making: boolean; failed: string }) {
-  const [trips, setTrips] = useState<Trip[]>([])
+  const [trips, setTrips] = useState<Trip[] | null>(null) // null は読み込み前（まだ旅行が無いのとは分ける）
   const [areas, setAreas] = useState<MapArea[]>([])
   useEffect(() => { listAreas().then(setAreas) }, [])
   useEffect(() => { listTrips().then(t => setTrips(t.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))) }, [])
@@ -29,9 +40,9 @@ function Trips({ open, create, draft, resume, making, failed }: { open: (id: str
       </div>
       {making && <p className="busy">プランを作っています。できたらこの一覧に出ます</p>}
       {failed && <p className="err">{failed}</p>}
-      {trips.length === 0 && !making && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
+      {trips?.length === 0 && !making && <p className="note">まだ旅行はありません。先に「設定」でAPIキーを入れてから、「新しい旅行」で行き先を地図か地名で選んでください。</p>}
       <ul className="trip-cards">
-        {trips.map(t => <TripCard key={t.id} trip={t} areas={areas} onOpen={() => open(t.id)} onDelete={async () => { if (confirm(`「${t.name}」を削除しますか`)) { await deleteTrip(t.id); setTrips(trips.filter(x => x.id !== t.id)) } }} />)}
+        {trips?.map(t => <TripCard key={t.id} trip={t} areas={areas} onOpen={() => open(t.id)} onDelete={async () => { if (confirm(`「${t.name}」を削除しますか`)) { await deleteTrip(t.id); setTrips(trips.filter(x => x.id !== t.id)) } }} />)}
       </ul>
     </section>
   )
@@ -44,6 +55,8 @@ export default function App() {
   const setDraft = useCallback((d: StartRequest | null) => { setDraftState(d); try { if (d) localStorage.setItem('tabi-draft', JSON.stringify(d)); else localStorage.removeItem('tabi-draft') } catch { /* 保存できなくても続行 */ } }, [])
   const [online, setOnline] = useState(navigator.onLine)
   const [newer, setNewer] = useState(false)
+  const [problem, setProblem] = useState(dbProblem)
+  useEffect(() => { const f = () => setProblem(dbProblem); f(); addEventListener('tabi-db-problem', f); return () => removeEventListener('tabi-db-problem', f) }, [])
   // 新しい版が公開されていれば知らせる（起動時と、画面に戻ってきたとき）
   useEffect(() => {
     const check = () => latestBuild().then(b => setNewer(!!b && b !== BUILD))
@@ -73,13 +86,16 @@ export default function App() {
   // 入力中の条件は、旅行として保存できるまで消さない（失敗・キー未設定・再読み込みで入力し直しになるのを防ぐ）
   const onSaved = useCallback((req: StartRequest) => {
     setRev(n => n + 1)
-    try { const t = localStorage.getItem('tabi-draft'); if (t && JSON.stringify(JSON.parse(t).conditions) === JSON.stringify(req.conditions)) setDraft(null) } catch { /* 残っていても困らない */ }
-  }, [setDraft])
+    const same = (d: StartRequest | null) => !!d && JSON.stringify(d.conditions) === JSON.stringify(req.conditions)
+    setDraftState(d => (same(d) ? null : d)) // 端末の控えが書けなくても、画面の控えは消す
+    try { const t = localStorage.getItem('tabi-draft'); if (t && same(JSON.parse(t))) localStorage.removeItem('tabi-draft') } catch { /* 残っていても困らない */ }
+  }, [])
   const tab = view.k === 'new' || view.k === 'gen' || view.k === 'trip' ? 'trips' : view.k
   return (
     <div className="app">
       {newer && <div className="update-bar no-print">新しい版があります <button onClick={hardUpdate}>更新する</button><span className="note">（キーや旅行は消えません）</span></div>}
       {!online && <div className="offline no-print">オフラインです（このアプリはオンラインで使います）</div>}
+      {problem && <div className="err page no-print db-problem" role="alert">{problem} <button className="small" onClick={() => { clearDbProblem(); setProblem('') }}>閉じる</button></div>}
       <main>
         {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} open={id => setView({ k: 'trip', id })} create={() => { setFailed(''); setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft && making.includes(JSON.stringify(draft.conditions)) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
         {view.k === 'new' && <ConditionsForm key={JSON.stringify(view.initial?.conditions ?? null).length} initial={view.initial ?? draft ?? undefined} onDraft={setDraft} onStart={req => setView({ k: 'gen', req })} />}
@@ -88,7 +104,7 @@ export default function App() {
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}
         {view.k === 'settings' && <Settings />}
-        {view.k === 'records' && <Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records /></Suspense>}
+        {view.k === 'records' && <LoadGuard><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records /></Suspense></LoadGuard>}
       </main>
       <nav className="tabs no-print">
         {([['trips', '旅行'], ['records', '記録'], ['settings', '設定']] as const).map(([k, l]) =>
