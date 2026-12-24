@@ -20,9 +20,20 @@ JST = timezone(timedelta(hours=9))
 TAG = "[自動改修]"
 BRANCH = "auto-improve"
 
+# その日だけの例外（日付で自動的に切れる。過ぎたあとは何も許さないので、消さなくても害はない）
+#   2026-12-24（木）だけ、23:00 まで許す。根拠（あき、2026-12-24）：
+#   10:40「今日までの使用トークンリセットが配布された。日曜に行う改修とは別に、
+#          今日も残りのトークンを迅速に使い切るように作業を開始して。」
+#   10:42「23時を目安に毎回のリセットを行うこととする。」
+EXTRA = [
+    (datetime(2026, 12, 24, 0, 0, tzinfo=JST), datetime(2026, 12, 24, 23, 0, tzinfo=JST)),
+]
+
 
 def in_window(t):
     t = t.astimezone(JST)
+    if any(start <= t <= end for start, end in EXTRA):
+        return True
     if t.weekday() != 6:
         return False
     hm = t.hour * 60 + t.minute
