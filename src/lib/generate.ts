@@ -2,7 +2,7 @@ import { claudeJSON, gsiGeocode, placesCandidates, rakutenVacant, type Candidate
 import { newId } from '../db'
 import type { Conditions, Day, EventInfo, HotelCandidate, LatLng, MapArea, OfficialInfo, Plan, Settings, Stop, StopKind, Trip } from '../types'
 import { peek, remember } from './live'
-import { PACE_LIMITS, apiCount, coordOf, dropStaleTransit, nameOf, scheduleAndValidate } from './schedule'
+import { PACE_LIMITS, apiCount, coordOf, dropStaleTransit, isNoteOnly, nameOf, scheduleAndValidate } from './schedule'
 import { MAX_DAYS, addDays, daysBetween, dow, shiftTime, toMin, today } from './time'
 import { distanceKm, ensureHomeTravel, ensureOrigin, validCoord } from './geo'
 
@@ -205,12 +205,12 @@ function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, ang
 }
 
 /** 日程の矛盾（帰りが先・長すぎる・現地で使える時間が無い）。費用をかける前に止めるため、画面と作成の両方で使う。問題が無ければ null */
-export function timeProblem(c: Conditions, travelMin = 0): string | null {
+export function timeProblem(c: Conditions, travelMin = 0, maxDays = MAX_DAYS): string | null {
   if (!c.start || !c.end) return null
   if (c.end < c.start) return '帰りの日時が、出発の日時より前になっています'
   const d1 = c.start.slice(0, 10), d2 = c.end.slice(0, 10)
   const n = Math.round((Date.parse(d2) - Date.parse(d1)) / 864e5) + 1
-  if (n > MAX_DAYS) return `一度に作れるのは${MAX_DAYS}日間までです（今の日程は${n}日間）。旅行を分けてください`
+  if (n > maxDays) return `一度に作れるのは${maxDays}日間までです（今の日程は${n}日間）。旅行を分けてください`
   const s = toMin(c.start.slice(11, 16)) + (c.startBasis === 'home' ? travelMin : 0)
   const e = toMin(c.end.slice(11, 16)) - (c.endBasis === 'home' ? travelMin : 0)
   if (s >= 24 * 60) return '家を出る時刻と片道の所要時間では、1日目のうちに玄関口に着けません'
@@ -277,7 +277,7 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
     progress(`「${angle}」の移動時間と営業時間を確認しています（${attempt + 1}回目）`)
     plan = await scheduleAndValidate(s, c, plan)
     plan.attempts = attempt + 1
-    if (!plan.issues.length || attempt >= s.maxRepair) return plan
+    if (plan.issues.every(isNoteOnly) || attempt >= s.maxRepair) return plan
     progress(`「${angle}」の破綻を直しています（${plan.issues.length}件）`)
     const fix = `${base}\n\n前回の案：\n${JSON.stringify(planToDraft(plan))}\n\n計算で見つかった破綻：\n${plan.issues.map(i => `- ${i.text}`).join('\n')}\n\n各日の移動時間（分）と空き時間：\n${plan.days.map((d, i) => `${i + 1}日目 移動${d.moveMinutes}分・余り${d.slackMinutes}分・歩行${(d.walkMeters / 1000).toFixed(1)}km`).join('\n')}\n\n破綻を解消した案を同じ形式で出し直してください。必須同士がどうしても両立しない場合も、必須を黙って外さず、入れたまま出してください。`
     try {

@@ -5,7 +5,7 @@ import { ensureHomeTravel, ensureOrigin } from '../lib/geo'
 import type { Plan, Trip } from '../types'
 import type { StartRequest } from './ConditionsForm'
 
-export default function Generating({ req: req0, onDone, onSaved, onMaking, onCancel }: { req: StartRequest; onDone: (tripId: string) => void; onSaved: (req: StartRequest) => void; onMaking: (d: 1 | -1) => void; onCancel: () => void }) {
+export default function Generating({ req: req0, onDone, onSaved, onMaking, onFailed, onCancel }: { req: StartRequest; onDone: (tripId: string) => void; onSaved: (req: StartRequest) => void; onMaking: (req: StartRequest, on: boolean) => void; onFailed: (msg: string) => void; onCancel: () => void }) {
   const [req, setReq] = useState(req0)
   const [needTravel, setNeedTravel] = useState('')
   const [travelIn, setTravelIn] = useState('')
@@ -26,7 +26,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onCan
     setNeedTravel('')
     const meter = new CostMeter()
     const progress = (m: string) => { setLog(l => [...l, m]); setCost(meter.summary()) }
-    onMaking(1)
+    onMaking(req0, true)
     ;(async () => {
       try {
         const s = await getSettings()
@@ -37,12 +37,21 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onCan
         const byHome = c.startBasis === 'home' || c.endBasis === 'home'
         const problem = timeProblem(c, c.homeTravelMin ?? 0)
         if (problem) throw new Error(`${problem}。条件の「日程と移動」で直してください`)
-        if (byHome && !c.homeTravelMin && (!c.home || !c.origin)) { setNeedTravel(!c.origin ? '玄関口が決まっていない' : '自宅が入っていない'); return }
+        if (byHome && !c.homeTravelMin && (!c.home || !c.origin)) {
+          const why = !c.origin ? '玄関口が決まっていない' : '自宅が入っていない'
+          setNeedTravel(why)
+          if (!shown.current) onFailed(`「${req.name}」のプランを作れませんでした：家からの所要時間が分かりません（${why}）`)
+          return
+        }
         if (byHome && c.home && c.origin && !c.homeTravelMin) {
           progress('家から玄関口までの所要時間を調べています')
           await ensureOrigin(s, c)
           const t = await ensureHomeTravel(s, c, u => meter.add(u))
-          if (!t) { setNeedTravel(c.homeTravelSource ?? ''); setCost(meter.summary()); return }
+          if (!t) {
+            setNeedTravel(c.homeTravelSource ?? '不明'); setCost(meter.summary())
+            if (!shown.current) onFailed(`「${req.name}」のプランを作れませんでした：家から玄関口までの所要時間を調べられませんでした。条件の「日程と移動」→「時刻を細かく指定」で入れてください`)
+            return
+          }
           const p2 = timeProblem(c, t.minutes)
           if (p2) throw new Error(`${p2}（片道 約${t.minutes}分）。条件の「日程と移動」で直してください`)
           progress(`家から${c.origin.label}まで 約${Math.floor(t.minutes / 60)}時間${t.minutes % 60}分（${c.homeTravelSource}）`)
@@ -76,13 +85,15 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onCan
         await saveTrip(trip)
         onSaved(req0)
         progress(`完了：${meter.summary()}`)
+        if (failed && !shown.current) onFailed(`「${req.name}」：${failed}`)
         if (failed) setPartial({ id: trip.id, msg: failed })
         else if (shown.current) onDone(trip.id)
       } catch (e) {
         setError((e as Error).message)
-      } finally { onMaking(-1) }
+        if (!shown.current) onFailed(`「${req.name}」のプランを作れませんでした：${(e as Error).message}`)
+      } finally { onMaking(req0, false) }
     })()
-  }, [req, req0, onDone, onSaved, onMaking])
+  }, [req, req0, onDone, onSaved, onMaking, onFailed])
 
   return (
     <section className="page">

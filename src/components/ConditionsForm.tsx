@@ -62,11 +62,12 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   function setDates(d1: string, d2: string) {
     if (!d1) return
     const end = d2 < d1 ? d1 : d2
-    const home = (c.startBasis ?? (times.home ? 'home' : 'gateway')) === 'home'
+    const sb = c.startBasis ?? (times.home ? 'home' : 'gateway')
+    const eb = c.end ? c.endBasis ?? 'gateway' : sb // 帰りの時刻を残すときは、その基準（玄関口を出る／家に着く）も残す
     upd({
-      start: `${d1}T${c.start ? c.start.slice(11, 16) : home ? times.leave : '10:00'}`,
-      end: `${end}T${c.end ? c.end.slice(11, 16) : home ? times.ret : '17:00'}`,
-      startBasis: home ? 'home' : 'gateway', endBasis: home ? 'home' : 'gateway',
+      start: `${d1}T${c.start ? c.start.slice(11, 16) : sb === 'home' ? times.leave : '10:00'}`,
+      end: `${end}T${c.end ? c.end.slice(11, 16) : eb === 'home' ? times.ret : '17:00'}`,
+      startBasis: sb, endBasis: eb,
     })
   }
 

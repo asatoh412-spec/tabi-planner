@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getSettings, getTrip, listAreas, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
 import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay, timeProblem } from '../lib/generate'
-import { fetchLive, googleKey, remember, useLive } from '../lib/live'
+import { fetchLive, googleKey, peek, remember, useLive } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
 import { CHECKIN_BY, PACE_LIMITS, coordOf, dropStaleTransit, nameOf, scheduleAndValidate, showTime } from '../lib/schedule'
@@ -14,35 +14,59 @@ import { GoogleRouteMap, PLAN_COLORS } from './Maps'
 const KIND: Record<Stop['kind'], string> = { sight: '名所', meal: '食事', cafe: 'カフェ', shop: '買い物', other: 'その他', lodging: '宿' }
 const LEGMODE: Record<Leg['mode'], string> = { walk: '徒歩', car: '車', train: '公共交通' }
 
+/** 実行中の処理（旅行ごと）。一覧に戻って開き直しても、終わるまで次の操作を受け付けず、終わったら読み直すため、画面の外に置く */
+const jobs = new Map<string, Promise<string>>()
+
+/** 計算の途中で決まったこと（取り直した玄関口の座標、見つかった希望の場所）を、保存する条件に移す。移さないと、毎回取り直して費用がかかる */
+function carryOver(to: Conditions, used: Conditions): Conditions {
+  const o = used.origin
+  return {
+    ...to,
+    origin: o && o.placeId && o.placeId === to.origin?.placeId ? o : to.origin,
+    wishes: to.wishes.map(w => ({ ...w, placeId: used.wishes.find(x => x.id === w.id)?.placeId ?? w.placeId })),
+  }
+}
+
 export default function TripView({ tripId, onBack, onRegenerate }: { tripId: string; onBack: () => void; onRegenerate: (c: Conditions, name: string) => void }) {
   const [trip, setTrip] = useState<Trip | null>(null)
   const [sel, setSel] = useState<string>('')
   const [busy, setBusy] = useState('')
   const [note, setNote] = useState('')
 
-  useEffect(() => { getTrip(tripId).then(t => { if (t) { t = { ...t, conditions: normalizeConditions(t.conditions) }; setTrip(t); setSel(t.adoptedPlanId ?? t.plans[0]?.id ?? '') } }) }, [tripId])
+  useEffect(() => {
+    let off = false
+    const load = () => getTrip(tripId).then(t => { if (t && !off) { t = { ...t, conditions: normalizeConditions(t.conditions) }; setTrip(t); setSel(s => s || (t!.adoptedPlanId ?? t!.plans[0]?.id ?? '')) } })
+    load()
+    const job = jobs.get(tripId)
+    if (job) { setBusy('前の操作の続きをしています'); job.then(async n => { await load(); if (!off) { setBusy(''); setNote(n) } }) }
+    return () => { off = true }
+  }, [tripId])
 
   /**
    * 保存は、必ず保存されている最新の旅行に対して行う。時間のかかる処理（公式情報の取得など）の間に採用・削除されたものを、
    * 処理を始めたときの古い写しで上書きしない。旅行ごと消されていたら何もしない（消した旅行が戻らないように）
    */
-  const update = useCallback(async (fn: (t: Trip) => Trip) => {
+  const update = useCallback(async (fn: (t: Trip) => Trip, used?: Conditions) => {
     const cur = await getTrip(tripId)
     if (!cur) return
-    const t = fn({ ...cur, conditions: normalizeConditions(cur.conditions) })
+    const c0 = normalizeConditions(cur.conditions)
+    const t = fn({ ...cur, conditions: used ? carryOver(c0, used) : c0 })
     await saveTrip(t); setTrip(t)
   }, [tripId])
-  const replacePlan = useCallback((p: Plan) => update(t => ({ ...t, plans: t.plans.map(x => (x.id === p.id ? p : x)) })), [update])
+  const replacePlan = (p: Plan) => update(t => ({ ...t, plans: t.plans.map(x => (x.id === p.id ? p : x)) }), trip?.conditions)
 
   // 計算中に次の操作をすると、古い予定をもとにした結果で上書きしてしまうので、終わるまで受け付けない
-  const running = useRef(false)
   async function run(label: string, fn: (meter: CostMeter, progress: (m: string) => void) => Promise<void>) {
-    if (running.current) return
-    running.current = true
+    if (jobs.has(tripId)) return
+    let end: (note: string) => void = () => {}
+    jobs.set(tripId, new Promise(ok => { end = ok }))
+    let result = ''
     setBusy(label); setNote('')
     const meter = new CostMeter()
-    try { await fn(meter, m => setBusy(m)); setNote(`完了：${meter.summary()}`) } catch (e) { setNote(`失敗：${(e as Error).message}`) }
-    running.current = false
+    try { await fn(meter, m => setBusy(m)); result = `完了：${meter.summary()}` } catch (e) { result = `失敗：${(e as Error).message}` }
+    jobs.delete(tripId)
+    end(result)
+    setNote(result)
     setBusy('')
   }
 
@@ -59,7 +83,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       <TimeEditor trip={trip} busy={!!busy} onFull={() => onRegenerate(c, trip.name)} onApply={c2 => run('時刻を変えて計算し直しています', async () => {
         const s = await getSettings()
         const travel = c2.homeTravelMin ?? c2.homeTravelEst ?? 0
-        const problem = timeProblem(c2, travel)
+        const problem = timeProblem(c2, travel, Infinity)
         if (problem) throw new Error(problem)
         const startT = c2.start ? shiftTime(c2.start.slice(11, 16), c2.startBasis === 'home' ? travel : 0) : null
         const endT = c2.end ? shiftTime(c2.end.slice(11, 16), c2.endBasis === 'home' ? -travel : 0) : null
@@ -95,7 +119,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
         await run('組み合わせを検証しています', async () => {
           const s = await getSettings()
           const p = await combinePlans(s, trip, picks)
-          await update(t => ({ ...t, plans: [...t.plans, p] })); setSel(p.id)
+          await update(t => ({ ...t, plans: [...t.plans, p] }), c); setSel(p.id)
         })
       }} />}
 
@@ -157,7 +181,9 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   const [, redraw] = useState(0)
   /** 印刷は全日程を1枚にするので、まだ開いていない日の場所の名前も取ってから印刷する（開き直した旅行では、今の日の分しか取っていない） */
   async function print() {
-    await Promise.all(plan.days.flatMap(d => [...d.stops, ...(d.lodging ? [d.lodging] : [])]).map(x => fetchLive(x.placeId)))
+    const all = plan.days.flatMap(d => [...d.stops, ...(d.lodging ? [d.lodging] : [])])
+    if (all.every(x => peek(x.placeId))) { window.print(); return }
+    await Promise.all(all.map(x => fetchLive(x.placeId)))
     redraw(n => n + 1)
     setTimeout(() => window.print(), 50)
   }

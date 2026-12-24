@@ -104,3 +104,10 @@ test('日程の矛盾：帰りが先・14日超・当日中に着けない・使
   assert.match(timeProblem(c('2027-02-06T07:00', '2027-02-08T03:00', true), 300)!, /帰る日より前/)
   assert.equal(timeProblem(conditions()), null)
 })
+test('重複だけの指摘では、組み直し（費用）に回さず知らせるだけにする', async () => {
+  const p1 = { all: [place('x1', 1), place('x2', 1.2)], wishPlace: {} }
+  const calls = fakeFetch(u => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [{ id: 'x1', stayMin: 200, kind: 'sight' }, { id: 'x2', stayMin: 200, kind: 'sight' }, { id: 'x1', stayMin: 15, kind: 'sight' }] }] }) : null)
+  const p = await generatePlan(settings, c1(), [area], p1, 'バランス', new CostMeter(), none)
+  assert.deepEqual(p.issues.map(x => x.text), ['1日目に「場所x1」が重複'])
+  assert.equal(calls.filter(c => c.url.includes('anthropic')).length, 1)
+})

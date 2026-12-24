@@ -183,6 +183,9 @@ export function dropStaleTransit(before: Day[], after: Day[], i: number): Day {
   }
 }
 
+/** 知らせるだけで、組み直し（Claude の呼び出し）には回さない指摘。重複と経路なしは後から足した検査なので、作成の費用を増やさない */
+export const isNoteOnly = (x: Issue) => x.kind === 'other' && (x.text.endsWith('」が重複') || x.text.includes('への経路が見つからない'))
+
 export async function scheduleAndValidate(s: Settings, c: Conditions, plan: Plan): Promise<Plan> {
   await ensureOrigin(s, c)
   const days: Day[] = []
