@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { getSettings, getTrip, listAreas, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
@@ -139,7 +139,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       }} />}
 
       {plan && <PlanView key={plan.id} trip={trip} plan={plan} busy={!!busy}
-        onAdopt={() => update(t => ({ ...t, adoptedPlanId: plan.id }))}
+        onAdopt={() => update(t => (t.plans.some(x => x.id === plan.id) ? { ...t, adoptedPlanId: plan.id } : t))}
         onEarlier={newEnd => run('早めに帰る予定に直しています', async () => {
           const s = await getSettings()
           const last = plan.days.length - 1
@@ -196,11 +196,14 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   useLive(day.lodging?.placeId) // 宿の名前が取れたら描き直す
   const [, redraw] = useState(0)
   const [preparing, setPreparing] = useState(false)
+  const shown = useRef(true)
+  useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   /** 印刷は全日程を1枚にするので、まだ開いていない日の場所の名前も取ってから印刷する（開き直した旅行では、今の日の分しか取っていない） */
   async function print() {
     const all = plan.days.flatMap(d => [...d.stops, ...(d.lodging ? [d.lodging] : [])])
     // 名前が揃っていれば待たずに印刷する。揃っていても印刷の表は描き直す（名前が取れたときに描き直されるのは、画面の各行だけのため）
     if (!all.every(x => peek(x.placeId))) { setPreparing(true); await Promise.all(all.map(x => fetchLive(x.placeId))) }
+    if (!shown.current) return // 待っている間にほかの画面へ移ったら、印刷しない
     flushSync(() => { setPreparing(false); redraw(n => n + 1) })
     // 控えとして使えないものを、気付かないまま持って行かないように知らせる
     const noName = all.filter(x => !x.official && !peek(x.placeId)).length

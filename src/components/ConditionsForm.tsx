@@ -241,6 +241,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
       {step === 3 && <>
         <h1>この内容で作ります</h1>
         {problem && <p className="err">{problem}</p>}
+        {gwWait && <p className="note">玄関口を選び終わると作れます。「1. 行き先」で玄関口を自分で決めれば、待たずに作れます。</p>}
         <dl className="summary">
           <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => setStep(0)}>変える</button></dd>
           <dt>日程</dt><dd>{fmtD(c.start)}〜{fmtD(c.end)}・{c.startBasis === 'home' ? `家を${c.start?.slice(11, 16) ?? ''}に出る` : `玄関口に${c.start?.slice(11, 16) ?? ''}着`}・{c.endBasis === 'home' ? `家に${c.end?.slice(11, 16) ?? ''}着` : `玄関口を${c.end?.slice(11, 16) ?? ''}発`} <button className="link small" onClick={() => setStep(1)}>変える</button></dd>

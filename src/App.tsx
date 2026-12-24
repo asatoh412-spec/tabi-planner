@@ -16,12 +16,12 @@ type View =
   | { k: 'gen'; req: StartRequest } | { k: 'trip'; id: string }
 
 /** 記録の画面は後から読み込むので、圏外や、新しい版に替わった直後は読み込めないことがある。そのままだと画面全体が白くなる */
-class LoadGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
+class LoadGuard extends Component<{ children: ReactNode; making: boolean }, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
   render() {
     return this.state.failed
-      ? <section className="page"><p className="err">この画面を読み込めませんでした。圏外か、アプリが新しい版に替わったところです。つながる所で読み込み直してください。</p><button className="primary" onClick={() => location.replace('/?tab=records')}>読み込み直す</button></section>
+      ? <section className="page"><p className="err">この画面を読み込めませんでした。圏外か、アプリが新しい版に替わったところです。つながる所で読み込み直してください。{this.props.making && '今はプランを作っています。読み込み直すと作りかけが消えるので、「旅行」の一覧に出てから押してください。'}</p><button className="primary" onClick={() => location.replace('/?tab=records')}>読み込み直す</button></section>
       : this.props.children
   }
 }
@@ -104,7 +104,7 @@ export default function App() {
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}
         {view.k === 'settings' && <Settings />}
-        {view.k === 'records' && <LoadGuard><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records /></Suspense></LoadGuard>}
+        {view.k === 'records' && <LoadGuard making={making.length > 0}><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records /></Suspense></LoadGuard>}
       </main>
       <nav className="tabs no-print">
         {([['trips', '旅行'], ['records', '記録'], ['settings', '設定']] as const).map(([k, l]) =>

@@ -106,7 +106,21 @@ export async function deleteSpotRec(id: string) { await write(db => db.delete('s
 export async function listPrefRecs() { return (await dbp).getAll('prefRecs') }
 export async function savePrefRec(r: PrefRecord) { await write(db => db.put('prefRecs', r)) }
 export async function listTripLogs() { return (await dbp).getAll('tripLogs') }
-export async function saveTripLog(l: TripLog) { await write(db => db.put('tripLogs', l)) }
+/** 旅行のあとの記録と、それで付け外しする名所の印を、まとめて書く（途中で失敗したら全部取り消す。印だけ外れたまま残さない） */
+export async function saveTripRecord(l: TripLog, spots: SpotRecord[]) {
+  await write(async db => {
+    const tx = db.transaction(['spotRecs', 'tripLogs'], 'readwrite')
+    try {
+      for (const r of spots) await tx.objectStore('spotRecs').put(r)
+      await tx.objectStore('tripLogs').put(l)
+    } catch (e) {
+      tx.done.catch(() => {})
+      try { tx.abort() } catch { /* もう取り消されている */ }
+      throw e
+    }
+    await tx.done
+  })
+}
 export async function deleteTripLog(id: string) { await write(db => db.delete('tripLogs', id)) }
 
 /** 記録の書き出し・読み込み（別の端末へ移す・控えを取る）。キーは含めない */

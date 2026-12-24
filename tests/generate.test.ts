@@ -146,7 +146,10 @@ test('1日だけ作り直しても、ほかの日の楽天の空室は消さな�
   assert.deepEqual(r.days.map(d => d.hotels.filter(h => h.source === 'rakuten').map(h => h.name)), [['1日目'], [], []])
 })
 test('遠い行き先の玄関口：調べた駅の名前と同じものを、近くの別の駅より先に採る', async () => {
-  fakeFetch((u, b) => u.includes('anthropic') ? toolReply('report_gateway', { name: '中央駅', sourceUrl: 'https://e' })
-    : { body: { places: b.textQuery === '家' ? [raw('home', 900)] : [{ ...raw('s1', 2), displayName: { text: '町駅' } }, { ...raw('s2', 40), displayName: { text: '中央駅' } }] } })
+  let name = '中央駅'
+  fakeFetch((u, b) => u.includes('anthropic') ? toolReply('report_gateway', { name, sourceUrl: 'https://e' })
+    : { body: { places: b.textQuery === '家' ? [raw('home', 900)] : [{ ...raw('s1', 2), displayName: { text: '町駅' } }, { ...raw('s3', 5), displayName: { text: '央駅' } }, { ...raw('s2', 40), displayName: { text: '中央駅' } }] } })
+  assert.equal((await autoGateway(settings, area, { home: '家' }))?.label, '中央駅')
+  name = 'JR中央駅'
   assert.equal((await autoGateway(settings, area, { home: '家' }))?.label, '中央駅')
 })

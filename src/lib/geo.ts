@@ -103,7 +103,7 @@ export async function autoGateway(s: Settings, area: { name: string; center: Lat
         opt.onUsage?.(res.usage)
         const n = res.data.name?.trim()
         // 名前で探しても近くの別の駅が一緒に返ることがあるので、調べた名前と同じものを先に採る
-        const byName = (xs: Awaited<ReturnType<typeof near>>) => xs.find(x => x.name === n) ?? xs.find(x => x.name.includes(n!) || n!.includes(x.name)) ?? xs[0]
+        const byName = (xs: Awaited<ReturnType<typeof near>>) => xs.find(x => x.name === n) ?? xs.filter(x => x.name.includes(n!) || n!.includes(x.name)).sort((a, b) => Math.min(b.name.length, n!.length) - Math.min(a.name.length, n!.length))[0] /* 重なりの長いもの（「JR新青森駅」に「青森駅」より「新青森駅」） */ ?? xs[0]
         if (n && res.data.sourceUrl) pick = byName(await near(n, 90, n.includes('空港') ? 'airport' : 'train_station')) ?? byName(await near(n, 90, ''))
       } catch { /* 下の検索に任せる */ }
     }
