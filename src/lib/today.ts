@@ -1,5 +1,5 @@
 // 旅の当日の「いま・つぎ」。保存してある予定（区間の分数・調べた便・滞在の分）だけから、残りの時刻を計算する。通信はしない。
-import type { Conditions, Leg, Plan, Stop } from '../types'
+import type { Conditions, Day, Leg, Plan, Stop } from '../types'
 import { checkOpen } from './hours'
 import { peek } from './live'
 import { CHECKIN_BY, noRoute, rideAt, rideLabel, showTime } from './schedule'
@@ -14,10 +14,10 @@ export interface Mark {
   date: string
   /** いまいる所か、最後に出た所。無ければ、予定の時刻どおりに進んでいるとみなす */
   id?: string
-  /** 出た時刻（until があるときは、そこにいると知らせた時刻） */
+  /** 出た時刻（since があるときは、そこにいると知らせた時刻） */
   at?: string
-  /** まだそこにいるとき：出るつもりの時刻。過ぎたら、いま出るものとして計算する */
-  until?: string
+  /** まだそこにいるとき：着いた時刻。滞在の分だけいて出るものとし、過ぎたら、いま出るものとして計算する */
+  since?: string
   skip: string[]
 }
 
@@ -45,6 +45,10 @@ export interface Forecast {
   here: string
   /** そこを出る時刻（stay）か、出た時刻（move） */
   leave: number
+  /** いると知らせてもらった所を、出るはずだった時刻 */
+  due?: number
+  /** これから行く所に、営業時間をまだ見ていない所があるか（圏外で開いたときなど） */
+  unchecked: boolean
   rows: Row[]
   next?: Row
   problems: Problem[]
@@ -63,8 +67,9 @@ export function forecast(plan: Plan, di: number, now: number, mark: Mark | null)
   const found = m?.id && m.at ? (m.id === START ? -1 : list.findIndex(x => x.id === m.id)) : -1
   const told = !!m?.at && (m.id === START || found >= 0) // 知らせてもらった所が、まだ予定にあるか
   const k = told ? found : -1
-  const staying = told && !!m!.until
-  const left = !told ? start : staying ? Math.max(now, toMin(m!.until!)) : toMin(m!.at!)
+  const due = told && m!.since ? toMin(m!.since) + (k >= 0 ? list[k].stay : 0) : undefined
+  const staying = due !== undefined
+  const left = !told ? start : staying ? Math.max(now, due) : toMin(m!.at!)
   const lost: Problem[] = []
   let rows: Row[]
   if (!told && !skip.size) rows = list.map(x => ({ ...row(x), arrive: x.arrive, depart: x.depart, approx: x.approx, past: false, skipped: false, ride: x.leg?.mode === 'train' ? x.fixed : undefined }))
@@ -112,7 +117,7 @@ export function forecast(plan: Plan, di: number, now: number, mark: Mark | null)
   const problems: Problem[] = []
   for (const r of rows) {
     if (r.past || r.skipped) continue
-    problems.push(...lost.filter(x => x.id === r.id))
+    if (r.id !== here) problems.push(...lost.filter(x => x.id === r.id)) // もう着いているなら、便の話は済んでいる
     const t = showTime(fromMin(r.arrive), r.approx)
     if (r.id === END) {
       const slack = toMin(day.endTime) - r.arrive, dep = showTime(day.endTime, day.endApprox)
@@ -126,7 +131,8 @@ export function forecast(plan: Plan, di: number, now: number, mark: Mark | null)
     }
   }
   const end = rows.filter(r => !r.skipped).at(-1)
-  return { state, here, leave, rows, next, problems, late: end && end.id === last ? end.arrive - list.at(-1)!.arrive : 0 }
+  const unchecked = rows.some(r => r.stop && r.stop.kind !== 'lodging' && !r.past && !r.skipped && !peek(r.stop.placeId))
+  return { state, here, leave, due, unchecked, rows, next, problems, late: end && end.id === last ? end.arrive - list.at(-1)!.arrive : 0 }
 }
 const row = ({ id, stop, leg }: { id: string; stop?: Stop; leg?: Leg }) => ({ id, stop, leg })
 
@@ -163,18 +169,35 @@ export function skipIdeas(c: Conditions, plan: Plan, di: number, now: number, ma
 
 const base = (plan: Plan, di: number, m: Mark | null): Mark => (m && m.plan === plan.id && m.date === plan.days[di].date ? m : { plan: plan.id, date: plan.days[di].date, skip: [] })
 /** いま、ここを出た */
-export const left = (plan: Plan, di: number, id: string, now: number, m: Mark | null): Mark => ({ ...base(plan, di, m), id, at: fromMin(now), until: undefined })
-/** いま、ここにいる。予定ではもう着いているころなら出る時刻は予定のまま（過ぎていれば今）、早く着いたなら今から滞在の分だけいる */
+export const left = (plan: Plan, di: number, id: string, now: number, m: Mark | null): Mark => ({ ...base(plan, di, m), id, at: fromMin(now), since: undefined })
+/** いま、ここにいる。予定ではもう着いているころなら予定どおりに着いたものとし、早く着いたなら今着いたものとする */
 export function staying(plan: Plan, di: number, id: string, now: number, m: Mark | null): Mark {
   const r = forecast(plan, di, now, m).rows.find(x => x.id === id)
-  const until = !r ? (id === START && di > 0 ? toMin(plan.days[di].startTime) : now) : r.arrive <= now ? r.depart : now + (r.depart - r.arrive)
-  return { ...base(plan, di, m), id, at: fromMin(now), until: fromMin(Math.max(now, until)) }
+  const since = r ? Math.min(r.arrive, now) : id === START && di > 0 ? toMin(plan.days[di].startTime) : now
+  return { ...base(plan, di, m), id, at: fromMin(now), since: fromMin(since) }
 }
 export const skipped = (plan: Plan, di: number, id: string, m: Mark | null): Mark => { const b = base(plan, di, m); return { ...b, skip: [...new Set([...b.skip, id])] } }
 
+/**
+ * その日の予定を直したとき、印を合わせる。いる所・出た所だけを外したなら、その前の所を同じ時刻に出たものとする（遅れを忘れない）。
+ * そこまでに済んだ所が入れ替わったとき・1日を作り直したときは、どこまで済んだか分からないので消す
+ */
+export function followEdit(before: Day, after: Day, m: Mark): Mark | null {
+  if (!m.id || m.id === START || m.id === END || m.id === before.lodging?.id || m.date !== after.date) return m
+  const was = before.stops.map(s => s.id), is = after.stops.map(s => s.id), k = was.indexOf(m.id)
+  if (k < 0) return m
+  if (is.includes(m.id)) {
+    // 済んだ所の後ろに行っていない所が残り、前に入り込んでいなければ、そのまま
+    const done = was.slice(0, k), now = is.slice(0, is.indexOf(m.id))
+    return now.every(id => done.includes(id)) && done.every(id => now.includes(id) || !is.includes(id)) ? m : null
+  }
+  return was.every(id => id === m.id || is.includes(id)) && is.slice(0, k).every((id, i) => id === was[i]) ? { ...m, id: was[k - 1] ?? START, since: undefined } : null
+}
+
 const KEY = 'tabi-today'
+const isTime = (x: unknown) => x === undefined || (typeof x === 'string' && /^\d\d:\d\d$/.test(x))
 export function loadMark(): Mark | null {
-  try { const m = JSON.parse(localStorage.getItem(KEY) ?? 'null'); return m && typeof m.plan === 'string' && typeof m.date === 'string' && Array.isArray(m.skip) ? m : null } catch { return null }
+  try { const m = JSON.parse(localStorage.getItem(KEY) ?? 'null'); return m && typeof m.plan === 'string' && typeof m.date === 'string' && Array.isArray(m.skip) && (m.id === undefined || typeof m.id === 'string') && isTime(m.at) && isTime(m.since) ? m : null } catch { return null }
 }
 export function storeMark(m: Mark | null) { try { if (m) localStorage.setItem(KEY, JSON.stringify(m)); else localStorage.removeItem(KEY) } catch { /* 控えられなくても、画面では使える */ } }
 
@@ -188,6 +211,12 @@ export function todayOf(plan: Plan, mark: Mark | null, iso = new Date().toISOStr
   }
   const di = of(date)
   return di < 0 ? null : { di, now }
+}
+
+/** 旅の最中か（最終日に玄関口を出たあとは含まない） */
+export function onTrip(plan: Plan, mark: Mark | null): boolean {
+  const t = todayOf(plan, mark)
+  return !!t && !(t.di === plan.days.length - 1 && forecast(plan, t.di, t.now, mark).state === 'done')
 }
 
 /** 道順（Googleマップのリンク。出発地を書かないと、開いた端末の今いる所からになる）。リンクだけなので費用はかからない */

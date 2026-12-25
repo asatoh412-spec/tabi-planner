@@ -9,7 +9,7 @@ import Icon from './Icon'
 import { KIND, LEGMODE } from '../lib/words'
 import { CHECKIN_BY, PACE_LIMITS, coordOf, dayMove, dropStaleTransit, homeArrive, legMin, nameOf, rideMin, scheduleAndValidate, showTime, showsLeg } from '../lib/schedule'
 import { fmtDate, fromMin, jst, shiftTime, toMin } from '../lib/time'
-import { END, forecast, loadMark, storeMark, todayOf, type Mark, type Row } from '../lib/today'
+import { END, followEdit, forecast, loadMark, storeMark, todayOf, type Mark, type Row } from '../lib/today'
 import { bookingLinks, transitLinks } from '../lib/transit'
 import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip } from '../types'
 import { GoogleRouteMap, PLAN_COLORS } from './Maps'
@@ -197,7 +197,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   // 旅の当日だけ：「いま・つぎ」と、その日の予定の時刻のずれ。採用した案（まだ採用していなければ、開いている案）に出す
   const [mark, setMarkState] = useState(loadMark)
   const setMark = (m: Mark | null) => { setMarkState(m); storeMark(m) }
-  const [, tick] = useState(0)
+  const [ticks, tick] = useState(0)
   useEffect(() => {
     const again = () => tick(n => n + 1), other = () => setMarkState(loadMark())
     const timer = setInterval(again, 20000)
@@ -206,6 +206,18 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   }, [])
   const now = !trip.adoptedPlanId || trip.adoptedPlanId === plan.id ? todayOf(plan, mark) : null
   const [di, setDi] = useState(now?.di ?? 0) // 旅の間は、きょうの予定から開く
+  // 開いたまま日が替わったら、きょうの予定に移る（移らないと、その日の場所の名前と営業時間が無いままになる）。裏にある間は動かさない
+  const todayDi = now?.di, shownDay = useRef(todayDi)
+  useEffect(() => { if (todayDi !== undefined && todayDi !== shownDay.current && document.visibilityState === 'visible') { shownDay.current = todayDi; setDi(todayDi) } }, [todayDi, ticks])
+  // 予定を直したら、知らせてもらった「出た所」も合わせる
+  const daysWas = useRef(plan.days)
+  useEffect(() => {
+    const was = daysWas.current; daysWas.current = plan.days
+    if (was === plan.days || !mark || mark.plan !== plan.id) return
+    const before = was.find(d => d.date === mark.date), after = plan.days.find(d => d.date === mark.date)
+    const next = before && after ? followEdit(before, after, mark) : mark
+    if (next !== mark) setMark(next)
+  }, [plan.days, plan.id, mark])
   const [view, setView] = useState<'list' | 'map'>('list')
   const [areas, setAreas] = useState<MapArea[]>([])
   useEffect(() => { listAreas().then(a => setAreas(a.filter(x => trip.conditions.areaIds.includes(x.id)))) }, [trip.conditions.areaIds])

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import TodayCard from '../src/components/TodayCard'
 import { scheduleAndValidate } from '../src/lib/schedule'
-import { END, START, directionsUrl, forecast, latestLeave, left, loadMark, skipIdeas, skipped, staying, storeMark, todayOf } from '../src/lib/today'
+import { END, START, directionsUrl, followEdit, forecast, latestLeave, left, loadMark, onTrip, skipIdeas, skipped, staying, storeMark, todayOf } from '../src/lib/today'
 import { fromMin, toMin } from '../src/lib/time'
 import { conditions, day, fakeFetch, place, plan, settings, stop } from './helpers'
+import type { Mark } from '../src/lib/today'
 import type { Conditions, Day, Plan, Stop } from '../src/types'
 
 const lodging = (id: string): Stop => stop(id, 0, { kind: 'lodging' })
@@ -48,12 +52,19 @@ test('当日：「ここを出た」で残りをいまからの時刻に直す�
 test('当日：「まだここにいる」と知らせると、出たと聞くまで、いま出るものとして計算する。早く着いたら滞在の分だけいる', async () => {
   const { p } = await trip()
   const m = staying(p, 0, 's-a', at('10:40'), null)
-  assert.deepEqual([m.until, forecast(p, 0, at('10:40'), m).rows[1].arrive], ['10:40', at('10:53')])
+  assert.deepEqual([m.since, forecast(p, 0, at('10:40'), m).due, forecast(p, 0, at('10:40'), m).rows[1].arrive], ['09:13', at('10:13'), at('10:53')])
   const later = forecast(p, 0, at('11:30'), m)
   assert.deepEqual([later.state, later.here, fromMin(later.leave), later.late], ['stay', 's-a', '11:30', 77])
-  assert.equal(staying(p, 0, 's-b', at('10:30'), null).until, '11:26') // 予定どおりの所なら、予定の時刻まで
-  assert.equal(staying(p, 0, 's-c', at('10:30'), null).until, '11:30') // a から c へ先回り
+  const b = staying(p, 0, 's-b', at('10:30'), null)
+  assert.equal(fromMin(forecast(p, 0, at('10:30'), b).leave), '11:26') // 予定どおりの所なら、予定の時刻まで
+  assert.equal(fromMin(forecast(p, 0, at('10:30'), staying(p, 0, 's-c', at('10:30'), null)).leave), '11:30') // a から c へ先回り
   assert.deepEqual(times(forecast(p, 0, at('10:30'), staying(p, 0, 's-c', at('10:30'), null))), ['a 09:13済', 'b 10:26済', 'c 11:39', 'h 11:43'])
+  // 選んだあとで滞在を延ばしたら、出る時刻も延びる
+  const longer = await scheduleAndValidate(settings, conditions(), { ...p, days: p.days.map((d, i) => (i ? d : { ...d, stops: d.stops.map(s => (s.id === 's-b' ? { ...s, stayMin: 75 } : s)) })) })
+  const f = forecast(longer, 0, at('10:30'), b)
+  assert.deepEqual([fromMin(f.leave), f.late], ['11:41', 0])
+  // 2日目の宿：いつもの時刻まで。過ぎていれば今
+  assert.deepEqual(['08:00', '09:30'].map(t => fromMin(forecast(p, 1, at(t), staying(p, 1, START, at(t), null)).leave)), ['09:00', '09:30'])
 })
 test('当日：間に合わない所を知らせ、必須・固定でない所から、飛ばせば間に合う案を出す', async () => {
   const { c, p } = await trip({ cStop: { pinned: true } })
@@ -149,11 +160,73 @@ test('当日の印：端末に控えて読み直せる。壊れた控えは無�
   Object.assign(globalThis, { localStorage: { getItem: (k: string) => box.get(k) ?? null, setItem: (k: string, v: string) => box.set(k, v), removeItem: (k: string) => box.delete(k) } })
   const m = { plan: 'p', date: '2027-02-06', id: 's-a', at: '11:00', skip: ['s-b'] }
   storeMark(m); assert.deepEqual(loadMark(), m)
-  for (const bad of ['{', 'null', '3', '{"plan":"p"}', '{"plan":"p","date":"x","skip":3}']) { box.set('tabi-today', bad); assert.equal(loadMark(), null) }
+  for (const bad of ['{', 'null', '3', '{"plan":"p"}', '{"plan":"p","date":"x","skip":3}', '{"plan":"p","date":"x","skip":[],"id":"a","at":600}', '{"plan":"p","date":"x","skip":[],"id":"a","at":"abc"}', '{"plan":"p","date":"x","skip":[],"id":3}']) { box.set('tabi-today', bad); assert.equal(loadMark(), null) }
   storeMark(null); assert.equal(box.size, 0)
 })
 test('道順のリンク：場所のIDと座標を渡し、座標が無ければ名前で。出発地は書かない（端末の今いる所から）', () => {
   const u = new URL(directionsUrl({ name: '兼六園', lat: 36.56, lng: 136.66, placeId: 'x' }, 'walk'))
   assert.deepEqual([u.searchParams.get('destination'), u.searchParams.get('destination_place_id'), u.searchParams.get('travelmode'), u.searchParams.has('origin')], ['36.56,136.66', 'x', 'walking', false])
   assert.equal(new URL(directionsUrl({ name: '金沢駅', lat: NaN, lng: NaN }, 'train')).searchParams.get('destination'), '金沢駅')
+})
+test('当日：いる所・着いた所では、済んだことを知らせない', async () => {
+  // 居る所の営業時間は、着いた時刻ではなく今から先を見る（休憩の前に着いて、いまは再開したあと）
+  const { p } = await trip({ d1: { endTime: '15:00' } })
+  place('a', 1, { periods: [{ open: { day: 6, hour: 10, minute: 0 }, close: { day: 6, hour: 17, minute: 0 } }] })
+  assert.match(forecast(p, 0, at('09:10'), null).problems[0].text, /開店前/)
+  assert.equal(forecast(p, 0, at('10:05'), null).problems.length, 0)
+  place('a', 1)
+  // 飛ばすとした所に、やはり居るとき
+  const here = forecast(p, 0, at('10:30'), staying(p, 0, 's-b', at('10:30'), skipped(p, 0, 's-b', null)))
+  assert.deepEqual([here.here, here.rows[1].skipped, here.state], ['s-b', false, 'stay'])
+  // 遅れて宿・玄関口に着いたあと
+  const slow = left(p, 0, 's-a', at('14:00'), null), inn = (t: string) => forecast(p, 0, at(t), slow) // 宿に 16:39（15時まで）
+  assert.deepEqual([inn('16:30').problems.length, inn('16:45').here, inn('16:45').problems.length], [1, 's-h', 0])
+  const { p: q } = await trip({ d2: { returnTransit: { depart: '10:20', arrive: '10:40' } } })
+  const gate = left(p, 1, 's-d', at('12:30'), null) // 玄関口に 12:48（13:00 発）
+  assert.deepEqual([forecast(p, 1, at('12:40'), gate).problems.length, forecast(p, 1, at('12:50'), gate).here, forecast(p, 1, at('12:50'), gate).problems.length], [1, END, 0])
+  const missed = left(q, 1, 's-d', at('10:30'), null)
+  assert.equal(forecast(q, 1, at('10:35'), missed).problems.length, 1)
+  assert.deepEqual([forecast(q, 1, at('10:50'), missed).here, forecast(q, 1, at('10:50'), missed).problems.length], [END, 0])
+})
+test('当日：境目。玄関口には15分前まで、日付をまたいだら朝5時まで、飛ばす案は3つまで', async () => {
+  const { p } = await trip()
+  const slack = (t: string) => forecast(p, 1, at(t), left(p, 1, 's-d', at(t), null)).problems.length // 18分で着く
+  assert.deepEqual([slack('12:27'), slack('12:28')], [0, 1])
+  const { p: late } = await trip({ d1: { startTime: '21:00', endTime: '23:30' } })
+  const m = staying(late, 0, 's-b', at('23:30'), null), di = (t: string) => todayOf(late, m, new Date(`2027-02-07T${t}:00+09:00`).toISOString())!.di
+  assert.deepEqual([di('04:59'), di('05:00')], [0, 1])
+  fakeFetch(); for (const [i, id] of ['a', 'b', 'c', 'd', 'e'].entries()) place(id, 1 + i / 100)
+  place('h', 1.1)
+  const c = conditions(), many = await scheduleAndValidate(settings, c, plan([day('2027-02-06', ['a', 'b', 'c', 'd', 'e'].map(x => stop(x)), { lodging: lodging('h') }), day('2027-02-07', [])]))
+  assert.equal(skipIdeas(c, many, 0, at('12:30'), left(many, 0, START, at('12:30'), null)).length, 3)
+})
+test('当日：予定を直したら、出た所の印も合わせる', async () => {
+  const { p } = await trip(), d = p.days[0], [a, b, c] = d.stops
+  const m = left(p, 0, 's-b', at('12:00'), null), ed = (stops: Stop[], x: Mark = m) => followEdit(d, { ...d, stops }, x)
+  assert.deepEqual(ed([a, c]), { ...m, id: 's-a', since: undefined }) // 出た所を外す：前の所を同じ時刻に出た
+  assert.equal(ed([b, c], left(p, 0, 's-a', at('11:00'), null))!.id, START)
+  assert.equal(ed([a, b]), m); assert.equal(ed([b, c]), m); assert.equal(ed([b, a, c], left(p, 0, 's-c', at('13:00'), null))!.id, 's-c') // 先の所・済んだ所を直す
+  assert.equal(ed([a, c, b]), null); assert.equal(ed([b, a, c]), null); assert.equal(ed([c]), null); assert.equal(ed([stop('x'), stop('y')]), null) // どこまで済んだか分からない
+})
+test('当日：旅の最中か。最終日に玄関口を出る時刻を過ぎたら、もう出さない', async () => {
+  const { p } = await trip(), real = Date
+  const on = (t: string) => { globalThis.Date = class extends real { constructor(...x: []) { super(...(x.length ? x : [`${t}:00+09:00`] as unknown as [])) } } as DateConstructor; try { return onTrip(p, null) } finally { globalThis.Date = real } }
+  assert.deepEqual(['2027-02-05T12:00', '2027-02-06T07:00', '2027-02-07T12:59', '2027-02-07T13:00'].map(on), [false, true, true, false])
+})
+test('当日の表示：便があるときは「乗り場へ」、営業時間を確かめていなければ断る、日帰りは出発と帰りを分ける', async () => {
+  const { c, p } = await trip({ d1: { endTime: '15:00' } })
+  const html = (q: Plan, di: number, t: string, mark: Mark | null = null) => renderToStaticMarkup(createElement(TodayCard, { c, plan: q, di, now: at(t), f: forecast(q, di, at(t), mark), mark, setMark: () => {} })).replace(/<[^>]+>/g, '')
+  assert.match(html(p, 0, '10:00'), /12:20までに出れば、あとの予定に間に合います/)
+  assert.doesNotMatch(html(p, 0, '10:00'), /まだ確かめていません/)
+  const { p: ride } = await trip({ d2: { returnTransit: { depart: '12:00', arrive: '12:20' } } })
+  assert.match(html(ride, 1, '10:00'), /12:00発の便に乗れるように、乗り場へ/)
+  assert.doesNotMatch(html(ride, 1, '10:00'), /までに出れば/)
+  assert.match(html(ride, 1, '08:00'), /乗り場までの時間は入っていません/)
+  const far = { ...p, days: p.days.map(d => ({ ...d, stops: d.stops.map(s => (s.id === 's-c' ? { ...s, placeId: '未取得' } : s)) })) }
+  assert.match(html(far, 0, '10:00'), /まだ確かめていません/)
+  assert.match(html(far, 0, '11:30'), /3か所目（名所）/)
+  assert.match(html(p, 1, '08:00'), /宿（場所h）/)
+  assert.match(html({ ...p, days: [{ ...p.days[0], lodging: undefined }, p.days[1]] }, 1, '08:00'), /いま場所h/)
+  assert.match(html({ ...p, days: [{ ...p.days[1] }] }, 0, '09:30'), /場所h（出発）.*駅（帰り）/)
+  assert.equal(html(p, 1, '13:00'), '')
 })

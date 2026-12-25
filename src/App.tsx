@@ -11,7 +11,7 @@ const Records = lazy(() => import('./components/Records'))
 import { chosen, draftHasInput } from './lib/draft'
 import { canLeave } from './lib/leave'
 import { useNav } from './lib/nav'
-import { loadMark, todayOf } from './lib/today'
+import { loadMark, onTrip } from './lib/today'
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
 import type { Conditions, MapArea, Trip } from './types'
 
@@ -38,7 +38,7 @@ function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain
   useEffect(() => { listAreas().then(setAreas) }, [])
   useEffect(() => { listTrips().then(t => setTrips(t.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))) }, [])
   // 旅の間は、一覧の中から探さずに、きょうの予定を開けるようにする
-  const now = trips?.find(t => { const p = t.plans.find(x => x.id === t.adoptedPlanId) ?? t.plans[0]; return !!p && !!todayOf(p, loadMark()) })
+  const now = trips?.find(t => { const p = t.plans.find(x => x.id === t.adoptedPlanId) ?? t.plans[0]; return !!p && onTrip(p, loadMark()) })
   return (
     <section className="page">
       <h1>旅行一覧</h1>
