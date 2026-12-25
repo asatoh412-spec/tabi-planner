@@ -172,7 +172,7 @@ details.menu .menu-items button:hover { background: var(--accent-soft); }
   .plan-grid .plan-col, .plan-grid .map-col { display: block !important; }
   .map-col { position: sticky; top: 72px; }
 }
-.timeline { border-left-color: var(--accent-soft); border-left-width: 3px; }
+.timeline { border-left-color: var(--accent-soft); border-left-width: 3px; scroll-margin-top: 72px; }
 .tl-start, .tl-end { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .tl-stop { box-shadow: var(--shadow); border-radius: 12px; }
 .stop-head { display: flex; gap: 10px; align-items: center; flex-wrap: nowrap; }
@@ -272,3 +272,12 @@ button.small { padding: 4px 8px; font-size: 13px; }
 .tl-stop.here { border-color: var(--accent); border-width: 2px; }
 .tl-stop.skipped { opacity: .55; }
 .shifted { font-size: 13px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* ---------- 予定の手直し（1か所足す・元に戻す） ---------- */
+.add-stop { width: 100%; border-style: dashed; color: var(--accent); }
+.box.rain p { margin: 0 0 8px; }
+.box.rain .note { margin: 8px 0 0; }
+.edit-bar { position: fixed; left: 8px; right: 8px; bottom: calc(60px + env(safe-area-inset-bottom)); z-index: 15; max-width: 600px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 8px; padding: 6px 6px 6px 14px; min-height: 48px; font-size: 14px; background: var(--ink); color: var(--bg); border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.3); }
+.edit-bar span { flex: 1 1 9em; min-width: 0; overflow-wrap: anywhere; }
+.edit-bar button { flex: none; padding: 8px 12px; }
+.edit-bar .ghost { color: inherit; }

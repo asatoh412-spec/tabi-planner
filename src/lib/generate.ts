@@ -321,17 +321,21 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
   }
 }
 
-/** 指定した1日だけ作り直す（固定した立ち寄り先は残す） */
-export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayIndex: number, areas: MapArea[], meter: CostMeter, progress: Progress): Promise<Plan> {
+/** 作り直しの注文。rain は雨の日用。done は、旅の当日に、もう行った所（いまいる所も）の id と、いまの時刻 */
+export interface Remake { rain?: boolean; done?: { ids: string[]; now: string } }
+
+/** 指定した1日だけ作り直す（固定した立ち寄り先と、もう行った所は残す） */
+export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayIndex: number, areas: MapArea[], meter: CostMeter, progress: Progress, { rain, done }: Remake = {}): Promise<Plan> {
   const c = trip.conditions
   const pool = await gatherCandidates(s, c, areas, meter, progress)
   const day = { ...plan.days[dayIndex] }
   if (dayIndex > 0 && toMin(day.startTime) < toMin(dayStart(c))) day.startTime = dayStart(c) // 帰りに合わせて早めてあっても、作り直しはいつもの時刻から
   const others = new Set(plan.days.filter((_, i) => i !== dayIndex).flatMap(d => d.stops.map(x => x.placeId)))
-  const pinned = day.stops.filter(x => x.pinned)
+  const visited = day.stops.filter(x => done?.ids.includes(x.id))
+  const pinned = day.stops.filter(x => x.pinned || visited.includes(x))
   pinned.forEach(p => { const l = peek(p.placeId); if (l && !pool.all.some(x => x.id === l.id)) pool.all.push(l) })
   const cands = pool.all.filter(x => !others.has(x.id))
-  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
+  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。${visited.length ? `\nいま${done!.now}。もう行った所：${visited.map(p => `id=${p.placeId}`).join('、')}（この順番のまま最初に置き、そのあとに、いまから回る分を続ける）` : ''}${rain ? `\nこの日は雨。屋内で過ごせる所（美術館・博物館・市場・屋内の施設・温泉・カフェなど）を中心に選び、歩く距離と屋外にいる時間を短くする。必須と固定は、屋外でも外さない。${day.rainPlan ? `前に考えた雨の日の案：${day.rainPlan}` : ''}` : ''}\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
   progress(`${dayIndex + 1}日目を作り直しています`)
   const res = await claudeJSON<Draft>(s, SYSTEM, prompt, { tool: DRAFT_TOOL, maxTokens: 16000 })
   meter.add(res.usage)
@@ -339,6 +343,8 @@ export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayInde
   const one = draftToPlan(res.data, [{ ...day, returnTransit: undefined }], plan.angle, cands, { ...plan, days: [day] })
   // 固定した場所が返答から抜けていたら、元の順番の位置に戻す
   for (const p of pinned) if (!one.days[0].stops.some(x => x.placeId === p.placeId)) one.days[0].stops.splice(day.stops.indexOf(p), 0, { ...p, transitIn: undefined })
+  // もう行った所は、順番も滞在もそのまま最初に置く
+  if (visited.length) one.days[0].stops = [...visited, ...one.days[0].stops.filter(x => !visited.some(v => v.placeId === x.placeId))]
   const days = plan.days.map((d, i) => (i === dayIndex ? { ...one.days[0], hotels: d.hotels.filter(h => h.source !== 'rakuten') /* 場所が変わるので、前の場所の空室は残さない */, hotelsFetchedAt: d.hotelsFetchedAt, lodging: d.lodging?.pinned ? d.lodging : undefined } : d))
   const withLodging = await assignLodging(s, c, { ...plan, days }, meter, progress)
   progress('移動時間と営業時間を確認しています')

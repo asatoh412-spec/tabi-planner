@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { getSettings, getTrip, listAreas, saveTrip } from '../db'
+import { getSettings, getTrip, listAreas, newId, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
-import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay, timeProblem } from '../lib/generate'
+import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay, timeProblem, type Remake } from '../lib/generate'
+import { addStop, canUndo, undoOf, undone, type Undo } from '../lib/edit'
 import { fetchLive, googleKey, known, peek, remember, useLive } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
@@ -11,13 +12,15 @@ import { CHECKIN_BY, PACE_LIMITS, coordOf, dayMove, dropStaleTransit, homeArrive
 import { fmtDate, fromMin, jst, shiftTime, toMin } from '../lib/time'
 import { END, followEdit, forecast, loadMark, storeMark, todayOf, type Mark, type Row } from '../lib/today'
 import { bookingLinks, transitLinks } from '../lib/transit'
-import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip } from '../types'
+import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip, type Wish } from '../types'
 import { GoogleRouteMap, PLAN_COLORS } from './Maps'
 import TodayCard from './TodayCard'
 
 
 /** 実行中の処理（旅行ごと）。一覧に戻って開き直しても、終わるまで次の操作を受け付けず、終わったら読み直すため、画面の外に置く */
 const jobs = new Map<string, Promise<string>>()
+/** 直前の状態に戻すための控え（旅行ごと、新しいものが後ろ）。アプリを閉じるか読み込み直すと消える */
+const undos = new Map<string, Undo[]>()
 
 /** 計算の途中で決まったこと（取り直した玄関口の座標、見つかった希望の場所）を、保存する条件に移す。移さないと、毎回取り直して費用がかかる */
 function carryOver(to: Conditions, used: Conditions): Conditions {
@@ -62,13 +65,17 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
   }, [tripId])
   const replacePlan = (p: Plan) => update(t => ({ ...t, plans: t.plans.map(x => (x.id === p.id ? p : x)) }), trip?.conditions)
 
-  // 計算中に次の操作をすると、古い予定をもとにした結果で上書きしてしまうので、終わるまで受け付けない
-  async function run(label: string, fn: (meter: CostMeter, progress: (m: string) => void) => Promise<void>) {
+  /** 画面の下の知らせ。操作した所からは、上に出る結果が見えないため。失敗は、閉じるまで出しておく */
+  const [bar, setBar] = useState<{ text: string; failed?: boolean } | null>(null)
+  useEffect(() => { if (!bar || bar.failed) return; const t = setTimeout(() => setBar(null), 12000); return () => clearTimeout(t) }, [bar])
+
+  /** 計算中に次の操作をすると、古い予定をもとにした結果で上書きしてしまうので、終わるまで受け付けない。fn が文を返したら、予定を手直ししたものとして、元に戻せるようにする（文は、何をしたか） */
+  async function run(label: string, fn: (meter: CostMeter, progress: (m: string) => void) => Promise<string | void>) {
     if (jobs.has(tripId)) return
     let end: (note: string) => void = () => {}
     jobs.set(tripId, new Promise(ok => { end = ok }))
-    let result = ''
-    setBusy(label); setNote('')
+    let result = '', did = '', was: Trip | undefined
+    setBusy(label); setNote(''); setBar(null)
     const meter = new CostMeter()
     try {
       // 並べて開いたほかのタブで予定が変わっていたら、画面の古い予定で上書きせず、読み直してから操作してもらう
@@ -79,7 +86,13 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
         setSel(x => (x === 'compare' || cur.plans.some(p => p.id === x) ? x : cur.plans[0]?.id ?? ''))
         throw new Error('ほかの画面（タブ）で予定が変わっていたので、読み直しました。もう一度操作してください')
       }
-      await fn(meter, m => setBusy(m)); result = `完了：${meter.summary()}` } catch (e) { result = `失敗：${(e as Error).message}` }
+      was = cur
+      did = await fn(meter, m => setBusy(m)) ?? ''; result = `完了：${meter.summary()}` } catch (e) { result = `失敗：${(e as Error).message}` }
+    try {
+      const now = did && was ? await getTrip(tripId) : undefined, u = now && undoOf(did, was!, now)
+      if (u) { undos.set(tripId, [...(undos.get(tripId) ?? []), u].slice(-20)); setBar({ text: did }) }
+    } catch { /* 控えられなくても、手直しは済んでいる */ }
+    if (result.startsWith('失敗')) setBar({ text: result, failed: true })
     jobs.delete(tripId)
     end(result)
     setNote(result)
@@ -90,9 +103,19 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
   if (!trip) return <section className="page"><p className="note">読み込み中…</p></section>
   const plan = trip.plans.find(p => p.id === sel)
   const c = trip.conditions
+  const last = undos.get(tripId)?.at(-1), undo = last && canUndo(last, trip) ? last : undefined
+  const goBack = () => run('元に戻しています', async () => {
+    await update(t => { if (!undo || !canUndo(undo, t)) throw new Error('ほかの変更が入ったので、元に戻せませんでした'); return undone(undo, t) })
+    undos.set(tripId, undos.get(tripId)!.filter(x => x !== undo))
+    if (sel !== 'compare' && !undo!.before.some(p => p.id === sel)) setSel(undo!.before[0].id)
+  }).then(() => setBar(b => b ?? { text: '元に戻しました' }))
 
   return (
     <section className="page">
+      {(busy || bar) && <div className="edit-bar no-print" role="status"><span>{busy || bar!.text}</span>
+        {!busy && undo && bar!.text === undo.did && <button onClick={goBack}>元に戻す</button>}
+        {!busy && <button className="ghost" aria-label="知らせを閉じる" onClick={() => setBar(null)}>×</button>}
+      </div>}
       <button className="link" onClick={onBack}>← 旅行一覧</button>
       <h1>{trip.name}</h1>
       <p className="note">{plan ? `${fmtDate(plan.days[0].date)}〜${fmtDate(plan.days.at(-1)!.date)}・` : ''}{PACE_LIMITS[c.pace ?? 'standard'].label}・{{ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' }[c.mode ?? 'walk_transit']}</p>
@@ -116,6 +139,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
           plans.push(await scheduleAndValidate(s, c2, { ...p, days }))
         }
         await update(t => ({ ...t, conditions: c2, plans: t.plans.map(x => plans.find(p => p.id === x.id) ?? x) }))
+        return '出発・終了の時刻を変えました'
       })} />
       {trip.events.length > 0 && <details className="box">
         <summary>見頃・イベント（{trip.events.length}件）</summary>
@@ -140,7 +164,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
         })
       }} />}
 
-      {plan && <PlanView key={plan.id} trip={trip} plan={plan} busy={!!busy}
+      {plan && <PlanView key={plan.id} trip={trip} plan={plan} busy={!!busy} undo={undo?.did} onUndo={goBack}
         onAdopt={() => update(t => {
           if (t.plans.some(x => x.id === plan.id)) { setNote(n => (n.endsWith('採用できませんでした') ? '' : n)); return { ...t, adoptedPlanId: plan.id } }
           setNote(`「${plan.angle}」は、ほかの画面（タブ）で削除されていたので採用できませんでした`)
@@ -154,12 +178,27 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
           const c2 = { ...c, end: `${date}T${c.endBasis === 'home' ? shiftTime(newEnd, travel) : newEnd}` }
           const p2 = await scheduleAndValidate(s, c2, { ...plan, days: plan.days.map((d, i) => (i === last ? { ...d, endTime: newEnd } : d)) })
           await update(t => ({ ...t, conditions: c2, plans: t.plans.map(x => (x.id === p2.id ? p2 : x)) }))
+          return '早めに帰る予定に変えました'
         })}
-        onChange={async p => {
+        onChange={async (p, did) => {
           await run('移動時間と営業時間を確認し直しています', async () => {
             const s = await getSettings()
             await replacePlan(await scheduleAndValidate(s, c, { ...p, days: p.days.map((_, i) => dropStaleTransit(plan.days, p.days, i)) }))
+            return did
           })
+        }}
+        onAdd={async (di, x, from) => {
+          const id = newId()
+          await run('予定に足しています', async () => {
+            const s = await getSettings()
+            const place = typeof x === 'string' ? await fetchLive(x) : x
+            if (!place) throw new Error('場所の情報を取れませんでした。つながる所でもう一度押してください')
+            remember(place)
+            const { plan: p, after } = addStop(c, plan, di, place, id, from)
+            await replacePlan(await scheduleAndValidate(s, c, { ...p, days: p.days.map((_, i) => dropStaleTransit(plan.days, p.days, i)) }))
+            return `${di + 1}日目の「${after}」のあとに「${place.name}」を足しました`
+          })
+          document.getElementById(`stop-${id}`)?.scrollIntoView({ block: 'center' })
         }}
         onOfficial={() => run('公式サイトを確認しています', async (m, pr) => {
           const s = await getSettings()
@@ -174,11 +213,13 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
           const { plan: p, failed } = await fetchHotels(s, plan, c, m, pr)
           await replacePlan(await scheduleAndValidate(s, c, { ...p, days: p.days.map((_, i) => dropStaleTransit(plan.days, p.days, i)) }))
           if (failed) throw new Error(`楽天の空室を調べられませんでした（${failed}）。Googleの宿の候補は更新しました`)
+          return '宿を探し直しました'
         })}
-        onRegenDay={i => run(`${i + 1}日目を作り直しています`, async (m, pr) => {
+        onRegenDay={(i, how) => run(`${i + 1}日目を作り直しています`, async (m, pr) => {
           const s = await getSettings(); const areas = (await listAreas()).filter(a => c.areaIds.includes(a.id))
           if (!areas.length) throw new Error('範囲が見つかりません')
-          await replacePlan(await regenerateDay(s, trip, plan, i, areas, m, pr))
+          await replacePlan(await regenerateDay(s, trip, plan, i, areas, m, pr, how))
+          return `${i + 1}日目を${how?.rain ? '雨の日用に' : ''}作り直しました`
         })}
         onRegenerate={cc => onRegenerate(cc, trip.name)}
         onDelete={async () => { if (confirm(`「${plan.angle}」を削除しますか`)) { await update(t => ({ ...t, plans: t.plans.filter(x => x.id !== plan.id), adoptedPlanId: t.adoptedPlanId === plan.id ? null : t.adoptedPlanId })) } }}
@@ -189,10 +230,15 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
 
 // ---------------- 1案の表示と調整 ----------------
 
-function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, onHotels, onRegenDay, onRegenerate, onDelete }: {
+function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange, onAdd, onOfficial, onHotels, onRegenDay, onRegenerate, onDelete }: {
   trip: Trip; plan: Plan; busy: boolean
-  onAdopt: () => void; onEarlier: (newEnd: string) => void; onChange: (p: Plan) => void; onOfficial: () => void; onHotels: () => void
-  onRegenDay: (i: number) => void; onRegenerate: (c: Conditions) => void; onDelete: () => void
+  /** 戻せる手直しがあれば、何をしたか */
+  undo?: string; onUndo: () => void
+  /** did は、何をしたか（「元に戻す」の知らせに出す） */
+  onAdopt: () => void; onEarlier: (newEnd: string) => void; onChange: (p: Plan, did: string) => void; onOfficial: () => void; onHotels: () => void
+  /** from は、もう済んだ所の数（それより前には足さない） */
+  onAdd: (di: number, x: Candidate | string, from: number) => Promise<void>
+  onRegenDay: (i: number, how?: Remake) => Promise<void>; onRegenerate: (c: Conditions) => void; onDelete: () => void
 }) {
   // 旅の当日だけ：「いま・つぎ」と、その日の予定の時刻のずれ。採用した案（まだ採用していなければ、開いている案）に出す
   const [mark, setMarkState] = useState(loadMark)
@@ -210,14 +256,20 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   const todayDi = now?.di, shownDay = useRef(todayDi)
   useEffect(() => { if (todayDi !== undefined && todayDi !== shownDay.current && document.visibilityState === 'visible') { shownDay.current = todayDi; setDi(todayDi) } }, [todayDi, ticks])
   // 予定を直したら、知らせてもらった「出た所」も合わせる
-  const daysWas = useRef(plan.days)
+  const daysWas = useRef(plan.days), marks = useRef(new Map<string, { was: Mark | null; now: Mark | null }>())
   useEffect(() => {
     const was = daysWas.current; daysWas.current = plan.days
-    if (was === plan.days || !mark || mark.plan !== plan.id) return
+    if (was === plan.days) return
+    // 「元に戻す」で前の予定に戻ったら、手直しで動いた印も戻す（そのあと印を押し直していなければ）
+    const old = marks.current.get(JSON.stringify(plan.days))
+    if (old && old.now === mark) { if (old.was !== mark) setMark(old.was); return }
+    marks.current.set(JSON.stringify(was), { was: mark, now: mark })
+    if (!mark || mark.plan !== plan.id) return
     const before = was.find(d => d.date === mark.date), after = plan.days.find(d => d.date === mark.date)
     const next = before && after ? followEdit(before, after, mark) : mark
-    if (next !== mark) setMark(next)
+    if (next !== mark) { marks.current.set(JSON.stringify(was), { was: mark, now: next }); setMark(next) }
   }, [plan.days, plan.id, mark])
+  const list = useRef<HTMLOListElement>(null)
   const [view, setView] = useState<'list' | 'map'>('list')
   const [areas, setAreas] = useState<MapArea[]>([])
   useEffect(() => { listAreas().then(a => setAreas(a.filter(x => trip.conditions.areaIds.includes(x.id)))) }, [trip.conditions.areaIds])
@@ -241,13 +293,18 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
   }
   const c = trip.conditions
   const move = dayMove(day)
-  const editStops = (fn: (stops: Stop[]) => Stop[]) => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, stops: fn([...d.stops]) } : d)) })
+  const editStops = (did: string, fn: (stops: Stop[]) => Stop[]) => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, stops: fn([...d.stops]) } : d)) }, `${di + 1}日目${did}`)
   const routes = useMemo(() => [{ color: PLAN_COLORS[trip.plans.indexOf(plan) % 4] ?? PLAN_COLORS[0], days: [day] }], [day, plan, trip.plans])
 
   const fc = now ? forecast(plan, now.di, now.now, mark) : null
   // 「いま・つぎ」の名前と営業時間は、この日の予定を出すときに取ったもの（取っている途中なら、その返事）を使う。ここからは新しく取りに行かない
   const todayIds = now ? plan.days[now.di].stops.map(s => s.placeId).join() : ''
   useEffect(() => { let off = false; if (todayIds) Promise.all(todayIds.split(',').map(known)).then(() => { if (!off) redraw(n => n + 1) }); return () => { off = true } }, [todayIds, di])
+  // 旅の当日は、もう行った所（いまいる所も）を、作り直しや足すときに動かさない
+  const doneIds = now?.di === di && fc ? fc.rows.filter(r => r.stop && r.stop.kind !== 'lodging' && !r.skipped && (r.past || r.id === fc.here)).map(r => r.id) : []
+  const doneCount = doneIds.length ? day.stops.findIndex(s => s.id === doneIds.at(-1)) + 1 : 0
+  const remake = (i: number, rain?: boolean) => onRegenDay(i, { rain, ...(i === di && doneIds.length ? { done: { ids: doneIds, now: fromMin(now!.now) } } : {}) })
+  const usedOn = (placeId: string) => { const i = plan.days.findIndex(d => d.stops.some(s => s.placeId === placeId)); return i < 0 ? '' : `${i + 1}日目に入っています` }
   const rowOf = (id: string) => (now?.di === di ? fc?.rows.find(r => r.id === id) : undefined)
 
   return (
@@ -258,7 +315,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
       {plan.issues.some(x => x.kind !== 'idle') && <Conflict trip={{ ...trip }} plan={{ ...plan, issues: plan.issues.filter(x => x.kind !== 'idle') }} onRegenerate={onRegenerate} />}
       {plan.issues.filter(x => x.kind === 'idle').map((x, i) => {
         const lastI = plan.days.length - 1
-        if (x.dayIndex !== lastI) return <p key={i} className="note">時間の余裕：{x.text}。「この日だけ作り直す」で埋められます。</p>
+        if (x.dayIndex !== lastI) return <p key={i} className="note">時間の余裕：{x.text}。「この日に足す」か「この日だけ作り直す」で埋められます。</p>
         // 最終日：玄関口に着いてから20分後以降の便で帰る案
         const d = plan.days[lastI]
         const arrive = toMin(d.endTime) - d.slackMinutes
@@ -268,7 +325,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
           <p>時間の余裕：{x.text}。</p>
           <div className="row wrap">
             <button disabled={busy} onClick={() => onEarlier(dep)}>早めに帰る（{trip.conditions.origin?.label ?? '玄関口'} {dep}頃発{travel ? `・家に${showTime(fromMin(toMin(dep) + travel))}頃着` : ''}）</button>
-            <button disabled={busy} onClick={() => onRegenDay(lastI)}>この日だけ作り直して時間を埋める</button>
+            <button disabled={busy} onClick={() => remake(lastI)}>この日だけ作り直して時間を埋める</button>
           </div>
           <p className="note">早めに帰る場合も、実際の便は乗換案内で確認してください。</p>
         </div>
@@ -281,7 +338,8 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
           <div className="menu-items" onClick={e => { const d = (e.currentTarget as HTMLElement).closest('details'); if (d) d.open = false }}>
             <button disabled={busy} onClick={onOfficial}>公式サイトの情報を取得</button>
             <button disabled={busy} onClick={onHotels}>宿を探し直す</button>
-            <button disabled={busy} onClick={() => onRegenDay(di)}>{di + 1}日目だけ作り直す</button>
+            {undo && <button disabled={busy} onClick={onUndo}>元に戻す<small>（{undo}）</small></button>}
+            <button disabled={busy} onClick={() => remake(di)}>{di + 1}日目だけ作り直す</button>
             <button disabled={preparing} onClick={print}>印刷・PDFで保存</button>
             <button className="danger" onClick={onDelete}>この案を削除</button>
           </div>
@@ -305,7 +363,7 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
       <div className={`plan-grid show-${view}`}>
       <div className="plan-col">
 
-      <ol className="timeline">
+      <ol className="timeline" ref={list}>
         {di === 0 && c.startBasis === 'home' && c.start && <li className="tl-start"><Icon name="home" /><b>{c.start.slice(11, 16)}</b> 家を出る（{c.home ?? '自宅'}）</li>}
         {di === 0 && c.home && c.origin && (c.startBasis === 'home' && c.start
           ? <li className="tl-leg">{c.origin.label} へ：<TransitLinks from={c.home} to={c.origin.label} date={day.date} time={c.start.slice(11, 16)} /> <span className="note">（{c.start.slice(11, 16)}以降に出る便を探す）</span></li>
@@ -313,35 +371,41 @@ function PlanView({ trip, plan, busy, onAdopt, onEarlier, onChange, onOfficial, 
         <li className="tl-start"><Icon name={di === 0 ? 'gate' : 'lodging'} /><b>{showTime(day.startTime, day.startApprox)}</b> {di === 0 ? '着' : '出発'}：{day.startPoint.label}{day.startApprox && (c.homeTravelEst ? <span className="note">（家から約{c.homeTravelEst}分の目安：{c.homeTravelSource}）</span> : <span className="err">（家からの所要時間を調べられなかったため、家を出る時刻のまま計算しています（{c.homeTravelSource}）。条件の「片道の所要時間」に入れて作り直してください）</span>)}</li>
         {day.stops.map((st, i) => (
           <StopItem key={st.id} stop={st} row={rowOf(st.id)} here={fc?.state === 'stay' && now?.di === di && fc.here === st.id} busy={busy} leg={day.legs[i]} index={i} count={day.stops.length} dayIssues={plan.issues.filter(x => x.stopId === st.id)}
-            onPin={() => editStops(ss => ss.map(x => (x.id === st.id ? { ...x, pinned: !x.pinned } : x)))}
-            onMove={d => editStops(ss => { const j = i + d; [ss[i], ss[j]] = [ss[j], ss[i]]; return ss })}
-            onRemove={() => editStops(ss => ss.filter(x => x.id !== st.id))}
-            onStay={m => editStops(ss => ss.map(x => (x.id === st.id ? { ...x, stayMin: Math.max(15, x.stayMin + m) } : x)))}
-            onReplace={cand => { remember(cand); editStops(ss => ss.map(x => (x.id === st.id ? { ...x, placeId: cand.id, official: undefined, googleCoord: { ...cand.location, fetchedAt: new Date().toISOString() } } : x))) }}
-            onTransit={tin => editStops(ss => ss.map(x => (x.id === st.id ? { ...x, transitIn: tin } : x)))}
+            onPin={() => editStops(`「${nameOf(st)}」${st.pinned ? 'の固定を外しました' : 'を固定しました'}`, ss => ss.map(x => (x.id === st.id ? { ...x, pinned: !x.pinned } : x)))}
+            onMove={d => editStops(`「${nameOf(st)}」を${d < 0 ? '前' : '後'}に動かしました`, ss => { const j = i + d; [ss[i], ss[j]] = [ss[j], ss[i]]; return ss })}
+            onRemove={() => editStops(`「${nameOf(st)}」を外しました`, ss => ss.filter(x => x.id !== st.id))}
+            onStay={m => editStops(`「${nameOf(st)}」の滞在を${Math.max(15, st.stayMin + m)}分にしました`, ss => ss.map(x => (x.id === st.id ? { ...x, stayMin: Math.max(15, x.stayMin + m) } : x)))}
+            onReplace={cand => { remember(cand); editStops(`「${nameOf(st)}」を「${cand.name}」に入れ替えました`, ss => ss.map(x => (x.id === st.id ? { ...x, placeId: cand.id, official: undefined, googleCoord: { ...cand.location, fetchedAt: new Date().toISOString() } } : x))) }}
+            onTransit={tin => editStops(`「${nameOf(st)}」への便の時刻を${tin ? '入れました' : '消しました'}`, ss => ss.map(x => (x.id === st.id ? { ...x, transitIn: tin } : x)))}
             center={coordOf(st) ?? areas[0]?.center}
           />
         ))}
         {day.lodging && <>
-          {day.lodgingLeg && <li className="tl-leg"><LegLine leg={day.lodgingLeg} transit={day.lodging.transitIn} /> <TransitBox busy={busy} leg={day.lodgingLeg} value={day.lodging.transitIn} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, lodging: { ...d.lodging!, transitIn: tin } } : d)) })} /></li>}
+          {day.lodgingLeg && <li className="tl-leg"><LegLine leg={day.lodgingLeg} transit={day.lodging.transitIn} /> <TransitBox busy={busy} leg={day.lodgingLeg} value={day.lodging.transitIn} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, lodging: { ...d.lodging!, transitIn: tin } } : d)) }, `${di + 1}日目の宿への便の時刻を${tin ? '入れました' : '消しました'}`)} /></li>}
           <li className="tl-stop lodging"><div className="stop-head"><span className="kind-icon"><Icon name="lodging" /></span><b>{showTime(day.lodging.arrive, day.lodging.approx)}</b><span className="stop-name">{nameOf(day.lodging)}</span>{day.lodging.pinned && <span className="badge">固定</span>}</div>
             <Shifted row={rowOf(day.lodging.id)} arrive={day.lodging.arrive} />
             <p className="note">{CHECKIN_BY}までに着く想定。下の「宿の候補」から変えられます</p></li>
         </>}
         {!day.lodging && di < plan.days.length - 1 && <li className="tl-end">宿：未定（「その他の操作」の「宿を探し直す」で選べます）</li>}
-        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} transit={day.returnTransit} /> <TransitBox busy={busy} leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) })} /></li>}
+        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} transit={day.returnTransit} /> <TransitBox busy={busy} leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) }, `帰りの便の時刻を${tin ? '入れました' : '消しました'}`)} /></li>}
         {di === plan.days.length - 1 && <li className="tl-end"><Icon name="gate" /><b>{showTime(fromMin(toMin(day.endTime) - day.slackMinutes), day.returnApprox)}</b> {c.origin?.label ?? '終点'} 着（{showTime(day.endTime, day.endApprox)}発の予定）<Shifted row={rowOf(END)} arrive={fromMin(toMin(day.endTime) - day.slackMinutes)} /></li>}
         {di === plan.days.length - 1 && homeArrive(c, day) && <li className="tl-end"><Icon name="home" /><b>{homeArrive(c, day)}</b> 家に着く（{c.home ?? '自宅'}）{day.endApprox && <span className="note">（玄関口から約{c.homeTravelEst}分の目安）</span>}</li>}
         {di === plan.days.length - 1 && c.home && c.origin && <li className="tl-leg">{c.origin.label} から自宅へ：<TransitLinks from={c.origin.label} to={c.home} date={day.date} time={day.endTime} /></li>}
       </ol>
 
-      {day.rainPlan && <p className="box rain"><b>雨の日は：</b>{day.rainPlan}</p>}
+      <AddStop key={di} busy={busy} center={[day.stops.at(-1), day.lodging].map(x => x && coordOf(x)).find(p => p) ?? day.startPoint} used={usedOn}
+        wishes={c.wishes.filter(w => (w.priority === 'must' || w.priority === 'want') && w.placeId && !usedOn(w.placeId))} onAdd={x => onAdd(di, x, doneCount)} />
+      <div className="box rain">
+        {day.rainPlan && <p><b>雨の日は：</b>{day.rainPlan}</p>}
+        <button disabled={busy} onClick={() => remake(di, true).then(() => list.current?.scrollIntoView() /* 新しい予定を、頭から見せる */)}>{di + 1}日目を雨の日用に作り直す</button>
+        <p className="note">屋内の所を中心に選び直します（費用は「{di + 1}日目だけ作り直す」と同じ）。固定した所{doneIds.length > 0 && 'と、もう行った所'}は残し、あとで元に戻せます。</p>
+      </div>
       </div>
       <div className="map-col"><GoogleRouteMap routes={routes} height={520} /></div>
       </div>
 
       <PrintPlan trip={trip} plan={plan} />
-      {di < plan.days.length - 1 && <Hotels day={day} next={plan.days[di + 1]} adults={c.adults ?? 1} busy={busy} onPick={h => onChange(chooseLodging(plan, di, h))} />}
+      {di < plan.days.length - 1 && <Hotels day={day} next={plan.days[di + 1]} adults={c.adults ?? 1} busy={busy} onPick={h => onChange(chooseLodging(plan, di, h), `${di + 1}日目の宿を「${h.name}」にしました`)} />}
     </div>
   )
 }
@@ -381,7 +445,7 @@ function StopItem({ stop, row, here, leg, index, count, busy, dayIssues, onPin, 
   const photo = live?.photos?.[0]
   return <>
     {leg && showsLeg(leg) && <li className="tl-leg"><LegLine leg={leg} transit={stop.transitIn} /> <TransitBox busy={busy} leg={leg} value={stop.transitIn} onChange={onTransit} /></li>}
-    <li className={`tl-stop ${dayIssues.length ? 'has-issue' : ''} ${here ? 'here' : ''} ${row?.skipped ? 'skipped' : ''}`}>
+    <li id={`stop-${stop.id}`} className={`tl-stop ${dayIssues.length ? 'has-issue' : ''} ${here ? 'here' : ''} ${row?.skipped ? 'skipped' : ''}`}>
       <div className="stop-head" onClick={() => setOpen(!open)}>
         {photo ? <img className="thumb" src={photoUrl(googleKey(), photo.name, 160)} alt="" loading="lazy" /> : <span className="kind-icon"><Icon name={stop.kind} size={20} /></span>}
         <div className="stop-main">
@@ -413,13 +477,27 @@ function StopItem({ stop, row, here, leg, index, count, busy, dayIssues, onPin, 
           <button onClick={() => setRep(!rep)}>入れ替え</button>
           <button className="ghost" disabled={busy} onClick={onRemove}>外す</button>
         </div>
-        {rep && center && <ReplaceSearch busy={busy} center={center} onPick={c => { setRep(false); onReplace(c) }} />}
+        {rep && center && <PlaceSearch hint="入れ替え先を探す" busy={busy} center={center} onPick={c => { setRep(false); onReplace(c) }} />}
       </div>}
     </li>
   </>
 }
 
-function ReplaceSearch({ center, busy, onPick }: { center: LatLng; busy: boolean; onPick: (c: Candidate) => void }) {
+/** その日に1か所足す。入れる所はアプリが選び、時刻を計算し直す。入っていない希望は、探さずに選べる */
+function AddStop({ center, wishes, used, busy, onAdd }: { center: LatLng; wishes: Wish[]; used: (placeId: string) => string; busy: boolean; onAdd: (x: Candidate | string) => void }) {
+  const [open, setOpen] = useState(false)
+  const add = (x: Candidate | string) => { setOpen(false); onAdd(x) }
+  if (!open) return <button className="add-stop" disabled={busy} onClick={() => setOpen(true)}>＋ この日に足す</button>
+  return <div className="box">
+    <h3>この日に足す</h3>
+    {wishes.length > 0 && <div className="row wrap"><span className="note">入っていない希望：</span>{wishes.map(w => <button key={w.id} className="chipbtn" disabled={busy} onClick={() => add(w.placeId!)}>{w.text}</button>)}</div>}
+    <PlaceSearch hint="足したい所を探す" busy={busy} center={center} used={used} onPick={add} />
+    <p className="note">営業時間に合い、遠回りにならない所に入れます。順番は、あとから↑↓で変えられます。</p>
+    <button className="ghost" onClick={() => setOpen(false)}>閉じる</button>
+  </div>
+}
+
+function PlaceSearch({ center, hint, used, busy, onPick }: { center: LatLng; hint: string; /** もう入っている所なら、その断り */ used?: (placeId: string) => string; busy: boolean; onPick: (c: Candidate) => void }) {
   const [q, setQ] = useState('')
   const [res, setRes] = useState<Candidate[]>([])
   const [err, setErr] = useState('')
@@ -437,11 +515,11 @@ function ReplaceSearch({ center, busy, onPick }: { center: LatLng; busy: boolean
       if (!r.length) setErr('見つかりませんでした')
     } catch (e) { setErr((e as Error).message) } finally { searching.current = false; setWait(false) }
   }
-  return <div className="box">
-    <div className="row"><input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder="入れ替え先を探す" /><button disabled={wait} onClick={search}>探す</button></div>
+  return <div className={used ? '' : 'box'}>
+    <div className="row"><input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder={hint} aria-label={hint} /><button disabled={wait} onClick={search}>探す</button></div>
     {wait && <p className="note" role="status">探しています…</p>}
     {err && <p className="err">{err}</p>}
-    <ul className="list">{res.map(r => <li key={r.id}><button className="link" disabled={busy} onClick={() => onPick(r)}>{r.name}</button><span className="note">{r.typeLabel} {r.rating ? `評価${r.rating}` : ''}</span></li>)}</ul>
+    <ul className="list">{res.map(r => <li key={r.id}><button className="link" disabled={busy || !!used?.(r.id)} onClick={() => onPick(r)}>{r.name}</button><span className="note">{used?.(r.id) || <>{r.typeLabel} {r.rating ? `評価${r.rating}` : ''}</>}</span></li>)}</ul>
     {res.length > 0 && <p className="note">情報：Google Maps</p>}
   </div>
 }
