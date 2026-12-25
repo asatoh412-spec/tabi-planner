@@ -34,7 +34,7 @@ button.link { border: none; background: none; color: var(--accent); padding: 4px
 .tests td.err { color: var(--err); }
 .credit { margin-top: 24px; font-size: 12px; }
 .credit a { color: var(--accent); }
-.tabs { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: var(--surface); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tabs { position: fixed; bottom: 0; left: 0; right: 0; z-index: 11; /* 日の切り替え（sticky）が上に重ならないように */ display: flex; background: var(--surface); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 .tabs button { flex: 1; border: none; border-radius: 0; padding: 14px 0; background: none; color: var(--muted); }
 .tabs button.on { color: var(--accent); font-weight: 600; }
 .db-problem { position: sticky; top: 0; z-index: 20; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
@@ -252,3 +252,23 @@ button.small { padding: 4px 8px; font-size: 13px; }
 .filebtn { display: inline-block; margin: 0; padding: 10px 14px; font-size: 15px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
 .filebtn input { display: none; }
 .row.wrap select { width: auto; margin: 0; }
+
+/* ---------- 旅の当日の「いま・つぎ」 ---------- */
+.today { border-color: var(--accent); border-radius: 12px; margin-top: 0; }
+.today p { margin: 6px 0; }
+.today-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.today-head > b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.today-head .link { margin-left: auto; }
+.today-here { display: flex; gap: 8px; align-items: flex-end; }
+.today-here label { flex: 1; min-width: 0; margin: 4px 0; }
+.today-here select { text-overflow: ellipsis; }
+.today-here button { flex: none; margin-bottom: 4px; min-height: 44px; }
+.today-next { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: 15px; }
+.today-next .icon { margin: 0; color: var(--accent); }
+.today-next .bk { margin: 0; padding: 6px 4px; }
+.today-bad { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 6px; }
+.today-bad > b { color: var(--err); }
+.today-bad button { padding: 8px 10px; font-size: 14px; }
+.tl-stop.here { border-color: var(--accent); border-width: 2px; }
+.tl-stop.skipped { opacity: .55; }
+.shifted { font-size: 13px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }

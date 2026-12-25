@@ -11,6 +11,7 @@ const Records = lazy(() => import('./components/Records'))
 import { chosen, draftHasInput } from './lib/draft'
 import { canLeave } from './lib/leave'
 import { useNav } from './lib/nav'
+import { loadMark, todayOf } from './lib/today'
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
 import type { Conditions, MapArea, Trip } from './types'
 
@@ -36,12 +37,15 @@ function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain
   const [again, setAgain] = useState('') // 保存し直しても失敗したときの理由
   useEffect(() => { listAreas().then(setAreas) }, [])
   useEffect(() => { listTrips().then(t => setTrips(t.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))) }, [])
+  // 旅の間は、一覧の中から探さずに、きょうの予定を開けるようにする
+  const now = trips?.find(t => { const p = t.plans.find(x => x.id === t.adoptedPlanId) ?? t.plans[0]; return !!p && !!todayOf(p, loadMark()) })
   return (
     <section className="page">
       <h1>旅行一覧</h1>
+      {now && <div className="row"><button className="primary" onClick={() => open(now.id)}>きょうの予定を開く（{now.name}）</button></div>}
       <div className="row">
         {draft && <button className="primary" onClick={resume}>入力中の旅行計画に戻る{draft.name ? `（${draft.name}）` : ''}</button>}
-        <button className={draft ? '' : 'primary'} onClick={create}>新しい旅行</button>
+        <button className={draft || now ? '' : 'primary'} onClick={create}>新しい旅行</button>
       </div>
       {making && <p className="busy">プランを作っています。できたらこの一覧に出ます</p>}
       {failed && <p className="err">{failed}</p>}

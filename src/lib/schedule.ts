@@ -81,16 +81,22 @@ export const legMin = (l: Leg, transit?: Stop['transitIn']) => (rideMin(l, trans
 /** 区間を進める。使用者が乗換案内で調べた時刻があればそれを使い、推定区間のあとは「頃」扱いにする */
 function advance(t: number, approx: boolean, leg: Leg, fixed?: { depart?: string; arrive: string }) {
   if (fixed) {
-    // 入力は「HH:mm」だけなので、前の予定より12時間以上前の時刻は翌日のものとみなす（23時台のあとの0時台の便など）
-    const near = (m: number) => { while (t - m > 12 * 60) m += 24 * 60; return m }
-    const dep = fixed.depart ? near(toMin(fixed.depart)) : null
-    let arr = dep === null ? near(toMin(fixed.arrive)) : toMin(fixed.arrive)
-    while (dep !== null && arr < dep) arr += 24 * 60 // 発車23:50→到着00:20
-    const missed = approx || (dep ?? arr) >= t ? null : `${showTime(fromMin(dep ?? arr))}${dep === null ? '着' : '発'}`
+    const { dep, arr } = rideAt(t, fixed)
+    const missed = approx || (dep ?? arr) >= t ? null : rideLabel(dep, arr)
     return { t: arr, approx: false, missed }
   }
   return { t: t + leg.minutes, approx: approx || !!leg.estimated || noRoute(leg), missed: null }
 }
+/** 調べた便の発車・到着を、その日の0時からの分にする。入力は「HH:mm」だけなので、前の予定（t）より12時間以上前の時刻は翌日のものとみなす（23時台のあとの0時台の便など） */
+export function rideAt(t: number, fixed: { depart?: string; arrive: string }) {
+  const near = (m: number) => { while (t - m > 12 * 60) m += 24 * 60; return m }
+  const dep = fixed.depart ? near(toMin(fixed.depart)) : null
+  let arr = dep === null ? near(toMin(fixed.arrive)) : toMin(fixed.arrive)
+  while (dep !== null && arr < dep) arr += 24 * 60 // 発車23:50→到着00:20
+  return { dep, arr }
+}
+/** 間に合わない便の言い方（発車が入っていなければ、到着の時刻で） */
+export const rideLabel = (dep: number | null, arr: number) => `${showTime(fromMin(dep ?? arr))}${dep === null ? '着' : '発'}`
 
 /** 1日分の移動時間・到着出発時刻を計算する（stops の順番と滞在分はそのまま） */
 export async function scheduleDay(s: Settings, c: Conditions, day: Day, isLast: boolean): Promise<Day & { missed: { stopId: string; at: string }[] }> {
