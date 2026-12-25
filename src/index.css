@@ -45,7 +45,7 @@ h3 { font-size: 15px; margin: 4px 0 8px; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 @media (max-width: 420px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
 .seg { display: flex; flex-wrap: wrap; gap: 1px; margin: 8px 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--line); /* 文字が大きいときは折り返す。区切りの線は、すき間から見える下の色 */ }
-.seg button { flex: 1 1 4em; border: none; border-radius: 0; padding: 10px 4px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.seg button { flex: 1 1 3.6em; border: none; border-radius: 0; padding: 10px 4px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .seg button.on { background: var(--accent); color: var(--accent-ink); }
 .seg button small { font-size: 11px; opacity: .8; }
 .seg.small button { padding: 6px 4px; font-size: 14px; }

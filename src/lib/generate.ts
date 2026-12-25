@@ -158,10 +158,10 @@ export function nextNight(plan: Plan, di: number): number | undefined {
   const i = stayOf(plan, di).to + 1
   return plan.days[di].lodging && i < plan.days.length - 1 && !plan.days[i].lodging?.pinned ? i : undefined
 }
-/** その夜の宿も、di 日目の宿と同じにする */
+/** その夜の宿も、di 日目の宿と同じにする。続けて泊まる夜は、間の夜も固定する（しないと、探し直し・作り直しで途中の夜だけ替わる） */
 export function stayOn(plan: Plan, di: number, night: number): Plan {
-  const l = plan.days[di].lodging!
-  return { ...plan, days: plan.days.map((d, i) => (i === night ? { ...d, lodging: { ...l, id: d.lodging?.id ?? newId(), stayMin: 0, pinned: true, transitIn: undefined } } : i === di ? { ...d, lodging: { ...l, pinned: true } } : d)) }
+  const l = plan.days[di].lodging!, { from, to } = stayOf(plan, di)
+  return { ...plan, days: plan.days.map((d, i) => (i === night ? { ...d, lodging: { ...l, id: d.lodging?.id ?? newId(), stayMin: 0, pinned: true, transitIn: undefined } } : i >= from && i <= to ? { ...d, lodging: { ...d.lodging!, pinned: true } } : d)) }
 }
 
 // ---------- Claude による組み立て ----------

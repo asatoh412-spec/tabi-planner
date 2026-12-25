@@ -44,6 +44,12 @@ test('旅先で開く：返事が遅ければ控えを出し、速ければ新�
   assert.match((await load(async () => { throw new TypeError('offline') }).open()).text, /オフラインです/)
 })
 
+test('旅先で開く：あとから読み込む部品（「記録」の画面）も控える', async () => {
+  const files: Record<string, string> = { '/': html('b'), '/assets/b.js': 'import("./Records-1.js")', '/assets/Records-1.js': 'import{a}from"./b.js";import("./spots-2.js")', '/assets/spots-2.js': 'S' }
+  const s = load(async p => page(files[p], p === '/' ? 'text/html' : 'text/javascript')), r = await s.open(); await r.kept
+  assert.deepEqual([...s.store.keys()].sort(), Object.keys(files).sort())
+})
+
 test('旅先で開く：新しいページの部品が揃わなければ、控えは前の版のまま（ページだけ新しくして白い画面にしない）', async () => {
   const saved = { '/': html('a'), '/assets/a.js': 'A' }
   for (const bad of [async () => { throw new TypeError('切れた') }, async () => page('', 'text/javascript', 500), async () => page(html('b'))] as Net[]) {

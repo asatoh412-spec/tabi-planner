@@ -29,6 +29,8 @@ test('宿：予約した宿を入れ、次の夜も続けて同じにできる�
   assert.equal(new Set(p3.days.slice(0, 3).map(d => d.lodging!.id)).size, 3) // 日ごとに別の行
   assert.deepEqual([stayOf(p3, 1), nextNight(p3, 0)], [{ from: 0, to: 2 }, undefined])
   assert.equal(JSON.stringify(p0), was)
+  // 自動で同じ宿が2泊続いている所から延ばしたら、間の夜も固定する
+  assert.deepEqual(stayOn(p0, 0, 2).days.map(d => d.lodging && `${d.lodging.placeId}${d.lodging.pinned}`), ['h1true', 'h1true', 'h1true', undefined])
   // 別の宿を自分で決めてある夜には、勧めない
   assert.equal(nextNight(plan(p1.days.map((d, i) => (i === 1 ? { ...d, lodging: inn('h2', true) } : d))), 0), undefined)
   // 次の日は、その宿から出る

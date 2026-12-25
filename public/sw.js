@@ -8,15 +8,19 @@ const CACHE = 'tabi-v2'
 /** 控えがあるとき、ページの返事を待つ長さ。旅先の弱い電波では何十秒も返らず、その間は白い画面のままになる */
 const WAIT_MS = 3000
 const isPage = r => (r.headers.get('content-type') ?? '').includes('text/html') // 古い版の部品が無くなると、代わりにページが返ることがある
-/** ページを控えにする。中で使う部品が揃ってから置き換える（ページだけ新しくなると、次に圏外で開いたときに部品が無く、白い画面になる） */
+/** ページを控えにする。使う部品が、あとから読み込むもの（「記録」の画面）まで揃ってから置き換える（ページだけ新しくなると、次に圏外で開いたときに部品が無く、白い画面になる） */
 async function keep(res) {
-  const c = await caches.open(CACHE), html = await res.clone().text()
-  for (const [path] of html.matchAll(/\/assets\/[^"']+/g)) {
-    const hit = await c.match(path)
-    if (hit && !isPage(hit)) continue
-    const r = await fetch(path)
-    if (!r.ok || r.type !== 'basic' || isPage(r)) return
-    await c.put(path, r)
+  const c = await caches.open(CACHE), files = new Set()
+  const find = text => { for (const [, name] of text.matchAll(/(?:\/assets\/|["'`]\.\/)([\w.-]+\.(?:js|css))\b/g)) files.add(`/assets/${name}`) } // 部品どうしは「./名前」で指している
+  find(await res.clone().text())
+  for (const path of files) { // 部品の中に書いてある部品も、見つけるたびに後ろに足される
+    let r = await c.match(path)
+    if (!r || isPage(r)) {
+      r = await fetch(path)
+      if (!r.ok || r.type !== 'basic' || isPage(r)) return
+      await c.put(path, r.clone())
+    }
+    if (path.endsWith('.js')) find(await r.text())
   }
   await c.put('/', res)
 }
