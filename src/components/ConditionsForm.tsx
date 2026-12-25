@@ -107,26 +107,31 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   // 選び直している間に作ると、前の玄関口（または玄関口なし）で作ってしまう
   const gwWait = gwBusy && (!c.origin || !!c.originAuto)
 
+  const finding = useRef(false)
+  const [originBusy, setOriginBusy] = useState(false)
   async function findOrigin() {
+    if (finding.current) return // 探している間の二重押しで、有料の検索を2回しない
     setOriginMsg(''); setOriginCands([])
     if (!originQ.trim()) return
     const area = areas.find(a => c.areaIds.includes(a.id))
     if (!area) { setOriginMsg('先に範囲を選んでください（近い候補を優先するため）'); return }
-    const out: OriginCand[] = []
+    const out: OriginCand[] = [], failed: string[] = []
+    finding.current = true; setOriginBusy(true)
     try {
       const st = await getSettings()
       if (st.googleKey) {
         const g = await placesLocate(st, originQ, area.center, 50000)
         g.forEach(x => out.push({ title: x.name, sub: x.address ?? '', coord: x.location, source: 'google', placeId: x.id }))
       }
-    } catch (e) { setOriginMsg(`Googleでの検索に失敗：${(e as Error).message}`) }
+    } catch (e) { failed.push(`Googleでの検索に失敗：${(e as Error).message}`) }
     try {
       const r = await gsiGeocode(originQ)
       r.slice(0, 10).forEach(x => out.push({ title: x.title, sub: '国土地理院 住所検索', coord: x.coord, source: 'gsi' }))
-    } catch { /* 住所検索の失敗は無視 */ }
+    } catch (e) { if (!out.length) failed.push((e as Error).message) /* Google の候補があれば、住所検索の失敗は知らせない */ }
+    finding.current = false; setOriginBusy(false)
     out.forEach(x => { x.km = distanceKm(area.center, x.coord) })
     out.sort((a, b) => a.km! - b.km!)
-    if (!out.length) { setOriginMsg('見つかりませんでした'); return }
+    setOriginMsg(failed.join('。') || (out.length ? '' : '見つかりませんでした'))
     setOriginCands(out.slice(0, 6))
   }
 
@@ -182,13 +187,13 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         ? <p>玄関口：<b>{c.origin.label}</b>{gwWait ? <span className="note">（選び直しています…）</span> : c.originAuto && <span className="note">（行き先から自動で選びました）</span>} <button className="link small" onClick={() => { setOriginMsg(''); setGwEdit(true) }}>変える</button></p>
         : <><label>現地の玄関口（初日に着き、最終日に出る駅・空港など）</label>
       <div className="row">
-        <input value={originQ} onChange={e => setOriginQ(e.target.value)} placeholder="例：田沢湖駅、弘前市表町1-1" />
-        <button onClick={findOrigin}>設定</button>
+        <input value={originQ} onChange={e => setOriginQ(e.target.value)} onKeyDown={e => isEnter(e) && findOrigin()} placeholder="例：田沢湖駅、弘前市表町1-1" />
+        <button disabled={originBusy} onClick={findOrigin}>設定</button>
       </div>
       {originCands.length > 0 && <ul className="list">{originCands.map((x, i) => <li key={i}><button className="link" onClick={() => pickOrigin(x)}>{x.title}</button><span className="note">{x.sub}・中心から{x.km!.toFixed(1)}km</span></li>)}</ul>}
       {originCands.some(x => x.source === 'google') && <p className="note">候補の一部の情報：Google Maps</p>}
       </>}
-      {originMsg && <p className="note">{originMsg}</p>}
+      {originBusy ? <p className="note" role="status">探しています…</p> : originMsg && <p className="note">{originMsg}</p>}
 
       </>}
 

@@ -74,11 +74,12 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
   }, [chosen.map(a => `${a.id}:${a.radiusKm}`).join(','), ready])
 
   const searching = useRef(false)
+  const [busy, setBusy] = useState(false)
   async function search() {
     setMsg('')
     const text = q.trim()
     if (!text || searching.current) return // 探している間の二重押しで同じ行き先を2つ足さない
-    searching.current = true
+    searching.current = true; setBusy(true)
     try {
       const s = await getSettings()
       let p: LatLng | undefined
@@ -87,7 +88,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
       if (!p) { setMsg('見つかりませんでした'); return }
       await add(p, text)
       setQ('')
-    } catch (e) { setMsg((e as Error).message) } finally { searching.current = false }
+    } catch (e) { setMsg((e as Error).message) } finally { searching.current = false; setBusy(false) }
   }
 
   async function setRadius(a: MapArea, r: number) { await saveArea({ ...a, radiusKm: r }); setAll(await listAreas()) }
@@ -98,13 +99,13 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
   return <div>
     <div className="row">
       <input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder="地名で追加（例：角館、乳頭温泉）" />
-      <button onClick={search}>追加</button>
+      <button disabled={busy} onClick={search}>追加</button>
     </div>
     {noKey
       ? <p className="note map-err">この端末にはGoogleのAPIキーが入っていないので地図を出せません（設定タブ）。地名の入力では追加できます。</p>
       : <div ref={div} className="map" style={{ height: 300 }} />}
     {!noKey && <p className="note">地図をタップすると、その場所を行き先に追加します（半径5km）。</p>}
-    {msg && <p className="note">{msg}</p>}
+    {busy ? <p className="note" role="status">探しています…</p> : msg && <p className="note">{msg}</p>}
     {chosen.length > 0 && <ul className="list">
       {chosen.map(a => <li key={a.id} className="dest">
         <button className="link" onClick={() => rename(a)}>{a.name}</button>

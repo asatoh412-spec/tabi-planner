@@ -382,18 +382,23 @@ function ReplaceSearch({ center, busy, onPick }: { center: LatLng; busy: boolean
   const [q, setQ] = useState('')
   const [res, setRes] = useState<Candidate[]>([])
   const [err, setErr] = useState('')
+  const searching = useRef(false)
+  const [wait, setWait] = useState(false)
   async function search() {
+    if (searching.current) return // 探している間の二重押しで、有料の検索を2回しない
     setErr('')
     if (!q.trim()) return
+    searching.current = true; setWait(true); setRes([]) // 前の検索の候補を、今の結果に見せない
     try {
       const s = await getSettings()
       const r = await placesCandidates(s, q, center, 10000, 8)
       r.forEach(remember); setRes(r)
       if (!r.length) setErr('見つかりませんでした')
-    } catch (e) { setErr((e as Error).message) }
+    } catch (e) { setErr((e as Error).message) } finally { searching.current = false; setWait(false) }
   }
   return <div className="box">
-    <div className="row"><input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder="入れ替え先を探す" /><button onClick={search}>探す</button></div>
+    <div className="row"><input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder="入れ替え先を探す" /><button disabled={wait} onClick={search}>探す</button></div>
+    {wait && <p className="note" role="status">探しています…</p>}
     {err && <p className="err">{err}</p>}
     <ul className="list">{res.map(r => <li key={r.id}><button className="link" disabled={busy} onClick={() => onPick(r)}>{r.name}</button><span className="note">{r.typeLabel} {r.rating ? `評価${r.rating}` : ''}</span></li>)}</ul>
     {res.length > 0 && <p className="note">情報：Google Maps</p>}
