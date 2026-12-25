@@ -17,8 +17,8 @@ interface OriginCand { title: string; sub: string; coord: { lat: number; lng: nu
 
 export interface StartRequest { name: string; conditions: Conditions; withEvents: boolean }
 
-/** 入力中の控え。wish は、欄に打って、まだ追加していない希望 */
-export type Draft = StartRequest & { wish?: { text: string; priority: Priority } }
+/** 入力中の控え。wish は、欄に打って、まだ追加していない希望。from は、旅行から開いたときの、その旅行の条件（lib/draft.ts の chosen） */
+export type Draft = StartRequest & { from?: string; wish?: { text: string; priority: Priority } }
 
 const sameText = (a: string, b: string) => a.normalize('NFKC') === b.normalize('NFKC')
 
@@ -33,7 +33,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   const [wishPri, setWishPri] = useState<Priority>(initial?.wish?.priority ?? 'must')
   const [wishAdded, setWishAdded] = useState<Wish>()
   const [withEvents, setWithEvents] = useState(initial?.withEvents ?? true)
-  useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}) }) }, [name, c, withEvents, wishText, wishPri])
+  useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(initial?.from ? { from: initial.from } : {}), ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}) }) }, [name, c, withEvents, wishText, wishPri])
 
   // 新しい旅行では「いつもの条件」（設定タブ）を初期値として入れる
   useEffect(() => {

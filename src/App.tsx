@@ -4,10 +4,10 @@ import ConditionsForm, { type Draft, type StartRequest } from './components/Cond
 import Generating, { type Unsaved } from './components/Generating'
 import Settings from './components/Settings'
 import TripView from './components/TripView'
-import { clearDbProblem, dbProblem, deleteTrip, getSettings, listAreas, listTrips, purgeExpiredGoogleCoords, saveTrip } from './db'
+import { clearDbProblem, dbProblem, deleteTrip, getSettings, getTrip, listAreas, listTrips, purgeExpiredGoogleCoords, saveTrip } from './db'
 import TripCard from './components/TripCard'
 const Records = lazy(() => import('./components/Records'))
-import { draftHasInput } from './lib/draft'
+import { chosen, draftHasInput } from './lib/draft'
 import { canLeave } from './lib/leave'
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
 import type { Conditions, MapArea, Trip } from './types'
@@ -122,14 +122,14 @@ export default function App() {
   const tab = view.k === 'new' || view.k === 'gen' || view.k === 'trip' ? 'trips' : view.k
   return (
     <div className="app">
-      {newer && <div className="update-bar no-print">新しい版があります <button onClick={() => canLeave() && hardUpdate()}>更新する</button><span className="note">{unsaved.length ? '（まだ保存できていないプランは消えます。先に「旅行」の一覧で保存してください）' : '（キーや旅行は消えません）'}</span></div>}
+      {newer && <div className="update-bar no-print">新しい版があります <button onClick={() => canLeave(true) && hardUpdate()}>更新する</button><span className="note">{unsaved.length ? '（まだ保存できていないプランは消えます。先に「旅行」の一覧で保存してください）' : '（キーや旅行は消えません）'}</span></div>}
       {!online && <div className="offline no-print">オフラインです（このアプリはオンラインで使います）</div>}
       {problem && <div className="err page no-print db-problem" role="alert">{problem} <button className="small" onClick={() => { clearDbProblem(); setProblem('') }}>閉じる</button></div>}
       <main>
         {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} unsaved={unsaved} saveAgain={saveAgain} open={id => setView({ k: 'trip', id })} create={async () => { if (!await mayDropDraft()) return; setFailed(''); setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft && making.includes(JSON.stringify(draft.conditions)) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
         {view.k === 'new' && <ConditionsForm key={JSON.stringify(view.initial?.conditions ?? null).length} initial={view.initial ?? draft ?? undefined} onDraft={setDraft} onStart={req => setView({ k: 'gen', req })} />}
         {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onFailed={setFailed} onUnsaved={onUnsaved} onCancel={() => setView({ k: 'new', initial: view.req })} />}
-        {view.k === 'trip' && <TripView tripId={view.id} onBack={() => setView({ k: 'trips' })} onRegenerate={async (c, name) => { if (await mayDropDraft({ name, conditions: c })) setView({ k: 'new', initial: { name, conditions: c } }) }} />}
+        {view.k === 'trip' && <TripView tripId={view.id} onBack={() => setView({ k: 'trips' })} onRegenerate={async (c, name) => { if (!await mayDropDraft({ name, conditions: c })) return; const t = await getTrip(view.id); setView({ k: 'new', initial: { name, conditions: c, from: t && chosen(t.name, t.conditions) } }) }} />}
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}
         {view.k === 'settings' && <Settings />}

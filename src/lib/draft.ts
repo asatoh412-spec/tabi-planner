@@ -2,7 +2,7 @@ import type { Draft } from '../components/ConditionsForm'
 import { normalizeConditions, type Conditions, type MapArea, type Settings, type Trip } from '../types'
 
 /** 使う人が決めたことだけを並べる（自動で選んだ玄関口・調べた目安・既定の値は除く） */
-function chosen(name: string, conditions: Conditions, withEvents = true) {
+export function chosen(name: string, conditions: Conditions, withEvents = true) {
   const c = normalizeConditions(conditions)
   const basis = (b?: string) => (b === 'home' ? b : '')
   return JSON.stringify([
@@ -16,7 +16,7 @@ export function draftHasInput(d: Draft, st: Settings, areas: MapArea[], trips: T
   if (d.wish?.text.trim()) return true
   const me = chosen(d.name, d.conditions, d.withEvents)
   if (next && me === chosen(next.name, next.conditions)) return false // 同じ条件に置き換わるだけ
-  if (trips.some(t => me === chosen(t.name, t.conditions))) return false
+  if (me === d.from || trips.some(t => me === chosen(t.name, t.conditions))) return false
   const c = normalizeConditions(d.conditions)
   // 決めていない（空）か、設定の「いつもの条件」と同じ
   const usual = <T>(v: T | null | undefined, x: T | null | undefined) => !v || v === x

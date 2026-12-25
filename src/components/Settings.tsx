@@ -99,7 +99,7 @@ export default function Settings() {
       <div className="box">
         <h3>アプリの版</h3>
         <p className="note">この端末の版：{BUILD.slice(0, 16).replace('T', ' ')}（UTC）。表示がおかしいときは下のボタンで更新してください。サイトのデータを消す必要はなく、キーや旅行は残ります。</p>
-        <button onClick={() => canLeave() && hardUpdate()}>最新の版に更新する</button>
+        <button onClick={() => canLeave(true) && hardUpdate()}>最新の版に更新する</button>
       </div>
       <p className="credit"><a href="https://developers.rakuten.com/" target="_blank" rel="noreferrer">Supported by Rakuten Developers</a></p>
     </section>

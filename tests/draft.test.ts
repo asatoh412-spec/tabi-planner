@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { draftHasInput } from '../src/lib/draft'
+import { chosen, draftHasInput } from '../src/lib/draft'
 import type { Conditions, MapArea, Trip } from '../src/types'
 import { conditions, settings } from './helpers'
 
@@ -22,4 +22,8 @@ test('入力中の控えに中身があるか：開いただけ・いつもの�
   assert.equal(draftHasInput({ ...d, conditions: { ...c, food: 'そば' } }, st, [], [trip]), true)
   assert.equal(draftHasInput(d, st, [], [], { name: '旅', conditions: c }), false) // 同じ条件に置き換わるだけ
   assert.equal(draftHasInput(d, st, [], []), true)
+  // 開いたあとで、元の旅行の時刻が変わったり、旅行が消えたりしても、変えていなければ中身なし
+  const from = chosen(trip.name, trip.conditions)
+  assert.equal(draftHasInput({ ...d, from }, st, [], []), false)
+  assert.equal(draftHasInput({ ...d, from, conditions: { ...c, food: 'そば' } }, st, [], []), true)
 })

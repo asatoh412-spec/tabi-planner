@@ -184,7 +184,7 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
   const now = JSON.stringify([items.map(x => [x.visited, x.memo || '']), memo, [...extra].sort((a, b) => a.code - b.code).map(e => [e.code, e.level])])
   const [stored, setStored] = useState(now)
   const [saving, setSaving] = useState('')
-  useUnsaved(now !== stored && now !== saving)
+  useUnsaved(now !== stored && now !== saving, now !== stored)
   const cur = useRef(now)
   cur.current = now
   const shown = useRef(true)
