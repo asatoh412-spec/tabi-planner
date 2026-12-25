@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getSettings, saveSettings } from '../db'
 import { BUILD, canInstall, hardUpdate, install, isInstalled, onInstallChange } from '../lib/update'
+import { canLeave, useUnsaved } from '../lib/leave'
 import type { Settings as S } from '../types'
 import { claudeMessage, gsiGeocode, placesTextSearch, rakutenVacant, routesCompute } from '../api/clients'
 
@@ -8,13 +9,18 @@ type Result = { ok: boolean; text: string }
 
 const ymd = (d: Date) => d.toISOString().slice(0, 10)
 
+/** 保存すると同じになる入力（空と未設定、既定の時刻など）を同じに揃えて、変わったかどうかを比べる */
+const snap = (s: S) => JSON.stringify([s.googleKey, s.anthropicKey, s.rakutenAppId, s.rakutenAccessKey, s.claudeModel, s.maxRepair, s.home || '', s.homeTravelBasis ?? true, s.defaultMode || '', !!s.defaultPlane, s.defaultPace || '', s.defaultAdults || 0, s.leaveTime || '07:00', s.returnTime || '21:00'])
+
 export default function Settings() {
   const [s, setS] = useState<S | null>(null)
   const [saved, setSaved] = useState(false)
   const [res, setRes] = useState<Record<string, Result>>({})
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => { getSettings().then(setS) }, [])
+  const [base, setBase] = useState('') // 保存してあるもの
+  useEffect(() => { getSettings().then(x => { setS(x); setBase(snap(x)) }) }, [])
+  useUnsaved(!!s && snap(s) !== base)
   if (!s) return null
 
   const set = (k: keyof S) => (e: React.ChangeEvent<HTMLInputElement>) => { setS({ ...s, [k]: e.target.value.trim() }); setSaved(false) }
@@ -23,7 +29,7 @@ export default function Settings() {
   async function save(x: S) {
     const n = Math.round(Number(x.defaultAdults))
     const y = { ...x, leaveTime: x.leaveTime || undefined, returnTime: x.returnTime || undefined, defaultAdults: n >= 1 ? n : null }
-    await saveSettings(y); setS(cur => (cur === x ? y : cur)); setSaved(true)
+    await saveSettings(y); setBase(snap(y)); setS(cur => (cur === x ? y : cur)); setSaved(true)
   }
 
   async function runTests() {
@@ -88,12 +94,12 @@ export default function Settings() {
           </tbody>
         </table>
       )}
-      <Transfer current={s} onImport={async x => { await saveSettings(x); setS(x); setSaved(true) }} />
+      <Transfer current={s} onImport={async x => { await saveSettings(x); setBase(snap(x)); setS(x); setSaved(true) }} />
       <InstallBox />
       <div className="box">
         <h3>アプリの版</h3>
         <p className="note">この端末の版：{BUILD.slice(0, 16).replace('T', ' ')}（UTC）。表示がおかしいときは下のボタンで更新してください。サイトのデータを消す必要はなく、キーや旅行は残ります。</p>
-        <button onClick={hardUpdate}>最新の版に更新する</button>
+        <button onClick={() => canLeave() && hardUpdate()}>最新の版に更新する</button>
       </div>
       <p className="credit"><a href="https://developers.rakuten.com/" target="_blank" rel="noreferrer">Supported by Rakuten Developers</a></p>
     </section>

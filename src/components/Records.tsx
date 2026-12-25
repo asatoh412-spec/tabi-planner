@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { deleteSpotRec, exportRecords, importRecords, listPrefRecs, listSpotRecs, listTripLogs, listTrips, newId, savePrefRec, saveSpotRec, saveTripRecord } from '../db'
 import { MAP_VIEWBOX, PREF_PATHS } from '../data/japanMap'
 import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, prefOf, prefStats, rateColor, tripMarks, type PrefStat } from '../lib/records'
+import { canLeave, useUnsaved } from '../lib/leave'
 import { fetchLive, known, useLive } from '../lib/live'
 import { coordOf } from '../lib/schedule'
 import { today } from '../lib/time'
@@ -179,27 +180,39 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [saved, setSaved] = useState(false)
+  // 保存していない変更があるか。保存している間は、保存中の内容から変えた分だけを数える
+  const now = JSON.stringify([items.map(x => [x.visited, x.memo || '']), memo, [...extra].sort((a, b) => a.code - b.code).map(e => [e.code, e.level])])
+  const [stored, setStored] = useState(now)
+  const [saving, setSaving] = useState('')
+  useUnsaved(now !== stored && now !== saving)
+  const cur = useRef(now)
+  cur.current = now
+  const shown = useRef(true)
+  useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   const upd = (i: number, patch: Partial<TripLogItem>) => setItems(items.map((x, j) => (j === i ? { ...x, ...patch } : x)))
 
   async function save() {
-    setBusy(true); setSaved(false); setMsg('行った場所の県を調べています…')
-    try { await saveAll() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
+    setBusy(true); setSaving(now); setSaved(false); setMsg('行った場所の県を調べています…')
+    try { await saveAll() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false); setSaving('') }
   }
   async function saveAll() {
     const { out, hits, marks, left, oldDates } = await tripMarks(trip.id, items, x => plan.days[x.day].date, x => coordOf(x.stop), recs, logs, data, prefOf, { fetch: fetchLive, known })
     const matched = [...new Set(hits.filter(h => marks.some(m => m.id === h.id && m.visited)).map(h => h.name))]
     await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, marks)
+    setStored(now)
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）
     const noPref = out.filter(x => x.visited && !x.pref).length
     const namesOf = (rs: SpotRecord[]) => rs.map(r => data.find(d => d.code === r.pref)?.spots.find(s => s.id === r.id)?.name ?? '名所').join('、')
-    if (!matched.length && !noPref && !left.length && !oldDates.length) { onBack(); return }
+    if (!shown.current) return // 待っている間にほかの画面へ移ったら、その画面を閉じない
+    const more = cur.current !== now // 保存している間に変えた分は、まだ保存していない
+    if (!more && !matched.length && !noPref && !left.length && !oldDates.length) { onBack(); return }
     setSaved(true)
-    setMsg([matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : '', left.length ? `行ったかどうかを確かめられない名所の印は、そのまま残しました：${namesOf(left)}。外すときは、地図で県を選んで名所のチェックを外してください` : '', oldDates.length ? `行った日を確かめられず、前の日付を残しました：${oldDates.map(r => `${namesOf([r])} ${r.date}`).join('、')}。違うときは、地図で県を選んで名所の「メモ」から直してください` : ''].filter(Boolean).join('。'))
+    setMsg([more ? '記録を保存しました。保存している間に変えた所は、まだ保存していません。もう一度「記録を保存」を押してください' : '', matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : '', left.length ? `行ったかどうかを確かめられない名所の印は、そのまま残しました：${namesOf(left)}。外すときは、地図で県を選んで名所のチェックを外してください` : '', oldDates.length ? `行った日を確かめられず、前の日付を残しました：${oldDates.map(r => `${namesOf([r])} ${r.date}`).join('、')}。違うときは、地図で県を選んで名所の「メモ」から直してください` : ''].filter(Boolean).join('。'))
   }
 
   return (
     <section className="page records">
-      <button className="link" onClick={onBack}>← 戻る</button>
+      <button className="link" onClick={() => canLeave() && onBack()}>← 戻る</button>
       <h1>{trip.name}の記録</h1>
       <p className="note">実際に行った所にチェックを付けてください。宿に泊まった県は「泊まった」、行った所の県は「歩いた」になり、名所リストに同じ名前があれば印が付きます。</p>
       <button className="link" onClick={() => setItems(items.map(x => ({ ...x, visited: true })))}>全部行った</button>
@@ -217,7 +230,7 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
       <label>旅行全体のメモ<textarea rows={3} value={memo} onChange={e => setMemo(e.target.value)} placeholder="良かったこと、次に生かすこと" /></label>
       <div className="row">
         <button className="primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '記録を保存'}</button>
-        {saved && <button onClick={onBack}>地図に戻る</button>}
+        {saved && <button onClick={() => canLeave() && onBack()}>地図に戻る</button>}
       </div>
       {msg && <p className="note">{msg}</p>}
     </section>
