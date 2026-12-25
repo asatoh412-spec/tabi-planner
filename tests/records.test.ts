@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, type Seen } from '../src/lib/records'
+import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, type Seen } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog } from '../src/types'
 
@@ -89,4 +89,38 @@ test('記録の保存：同じ名所に当たる2か所の片方を外したら�
   assert.deepEqual([castle(both), castle(second)], [[true, days[1]], [true, days[0]]])
   days = ['2026-12-09', '2026-12-10', '2026-12-11'] // 旅行を1日早めた
   assert.deepEqual([castle(await save(both, [true, true, false])), castle(await save(second, [true, true, false]))], [[true, days[1]], [true, days[0]]])
+})
+test('記録の保存：Google から取る回数は、2026-12-25 の改修の前（画面に出す所＋取れていない、チェックの付いた所）より増えない', async () => {
+  const at = { lat: 40, lng: 140 }, names: Record<string, string> = { a: '弘前公園弘前城', b: '弘前城', c: 'ねぶた' }
+  const it = (placeId: string, day: number, visited: boolean, pref?: number) => ({ placeId, kind: 'sight' as const, day, visited, pref })
+  const far = [...Array(8)].map((_, i) => it(`f${i}`, 0, true))
+  /** 記録の画面を開き、保存する。gone は Google の返事が無い場所、shown は前からこのページで見ている場所 */
+  const save = async (went: boolean[], others: TripLog[], o: { gone?: string[]; shown?: string[]; mine?: ReturnType<typeof it>[]; date?: string } = {}) => {
+    const count = async (how: 'before' | 'now') => {
+      const seen = new Set(o.shown ?? []), calls: string[] = []
+      const known = async (id: string) => (seen.has(id) ? { name: names[id] ?? 'どこか', location: at } : null)
+      const fetch = async (id: string) => { if (!seen.has(id)) { calls.push(id); if (!o.gone?.includes(id)) seen.add(id) } return known(id) }
+      const items = went.map((v, day) => it('abc'[day], day, v))
+      for (const x of items) await fetch(x.placeId) // 画面に名前を出す
+      if (how === 'before') { for (const x of items) if (x.visited) await fetch(x.placeId); return { calls } }
+      const mine = log({ tripId: 'A', start: '2026-12-10', items: o.mine ?? items.map(x => ({ ...x, visited: true, pref: 2 })) })
+      const r = await tripMarks('A', items, x => `2026-12-1${x.day}`, () => null, [rec('2:弘前城', { date: o.date ?? '2026-12-10', fromTrip: 'A' })], [mine, ...others], data, async () => 2, { fetch, known })
+      return { calls, r }
+    }
+    const before = await count('before'), now = await count('now')
+    assert.deepEqual(now.calls, before.calls)
+    return [now.calls.length, ...now.r!.marks.map(m => [m.visited, m.date, m.fromTrip].join(' ')), ...now.r!.left.map(m => `残した ${m.id}`)]
+  }
+  const B = (...items: TripLog['items']) => log({ tripId: 'B', start: '2026-12-20', items })
+  const stay = 'true 2026-12-10 A', off = 'false 2026-12-10 ', kept = '残した 2:弘前城'
+  assert.deepEqual(await save([false, false, false], [B(...far)]), [3, stay, kept]) // 県の無い記録が8か所
+  assert.deepEqual(await save([false, false, false], [B(...far.map(x => ({ ...x, pref: 2 })))]), [3, stay, kept]) // 県はあるが、名前が手元に無い
+  assert.deepEqual(await save([false, false, false], [B(...far.map(x => ({ ...x, pref: 1 })))]), [3, off]) // 別の県
+  assert.deepEqual(await save([false, false, false], []), [3, off])
+  assert.deepEqual(await save([false, false, false], [B(...far, it('b', 1, true))]), [3, 'true 2026-12-21 B']) // 同じ場所。県が無くても分かる
+  assert.deepEqual(await save([false, false, false], [B(...far)], { shown: far.map(x => x.placeId) }), [3, off]) // 見たことがあり、別の所と分かる
+  assert.deepEqual(await save([true, true, false], [B(...far)]), [3, stay])
+  assert.deepEqual(await save([false, true, false], [B(...far)]), [3, 'true 2026-12-11 A'])
+  assert.deepEqual(await save([true, false, false], [B(...far)], { gone: ['a', 'b', 'c'] }), [4, stay, kept]) // 圏外など
+  assert.deepEqual(await save([false, true, false], [], { mine: [it('old', 0, true, 2), it('b', 1, true, 2)] }), [3, stay]) // 前の記録の場所が、もう予定に無い
 })

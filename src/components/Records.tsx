@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { deleteSpotRec, exportRecords, importRecords, listPrefRecs, listSpotRecs, listTripLogs, listTrips, newId, savePrefRec, saveSpotRec, saveTripRecord } from '../db'
 import { MAP_VIEWBOX, PREF_PATHS } from '../data/japanMap'
-import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, prefOf, prefStats, rateColor, spotMarks, otherTrips, tripHits, type PrefStat } from '../lib/records'
-import { fetchLive, useLive } from '../lib/live'
+import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, prefOf, prefStats, rateColor, tripMarks, type PrefStat } from '../lib/records'
+import { fetchLive, known, useLive } from '../lib/live'
 import { coordOf } from '../lib/schedule'
 import { today } from '../lib/time'
 import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, Stop, Trip, TripLog, TripLogItem } from '../types'
@@ -186,19 +186,15 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
     try { await saveAll() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
   }
   async function saveAll() {
-    const getName = async (id: string) => (await fetchLive(id))?.name
-    const { out, hits, seen } = await tripHits(trip.id, items, x => plan.days[x.day].date, recs, log, data, async x => {
-      const live = await fetchLive(x.placeId)
-      return { name: live?.name, coord: live?.location ?? coordOf(x.stop) }
-    }, prefOf, getName)
-    const marks = spotMarks(trip.id, recs, hits, await otherTrips(trip.id, recs, hits, logs, data, getName, seen, async id => { const c = (await fetchLive(id))?.location; return c && prefOf(c.lat, c.lng) }))
+    const { out, hits, marks, left } = await tripMarks(trip.id, items, x => plan.days[x.day].date, x => coordOf(x.stop), recs, logs, data, prefOf, { fetch: fetchLive, known })
     const matched = [...new Set(hits.filter(h => marks.some(m => m.id === h.id && m.visited)).map(h => h.name))]
     await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, marks)
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）
     const noPref = out.filter(x => x.visited && !x.pref).length
-    if (!matched.length && !noPref) { onBack(); return }
+    const leftNames = left.map(r => data.find(d => d.code === r.pref)?.spots.find(s => s.id === r.id)?.name ?? '名所')
+    if (!matched.length && !noPref && !left.length) { onBack(); return }
     setSaved(true)
-    setMsg([matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : ''].filter(Boolean).join('。'))
+    setMsg([matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : '', left.length ? `行ったかどうかを確かめられない名所の印は、そのまま残しました：${leftNames.join('、')}。外すときは、地図で県を選んで名所のチェックを外してください` : ''].filter(Boolean).join('。'))
   }
 
   return (

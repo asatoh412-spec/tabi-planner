@@ -127,7 +127,8 @@ export async function tripHits<T extends TripLogItem>(tripId: string, items: T[]
 /**
  * この旅行の記録から外れる印のうち、残すもの。ほかの旅行の記録で同じ名所に行っていれば、その旅行の印にする。
  * 県が入っていない記録（調べられなかった）は、名前が合ったら getPref で県も確かめる。
- * 名前か県が取れず（圏外など）確かめられないときは、消さずにそのまま残す。seen は、この旅行で行った所
+ * getName と getPref は、手元にある情報だけで答える（ほかの旅行の場所を Google に取りに行くと、場所の数だけ費用が増える）。
+ * 名前か県が分からず確かめられないときは、消さずにそのまま残す。seen は、この旅行で行った所
  */
 export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotHit[], logs: TripLog[], data: PrefSpots[], getName: GetName, seen: Seen[] = [], getPref: (placeId: string) => Promise<number | undefined> = async () => undefined): Promise<SpotRecord[]> {
   const out: SpotRecord[] = []
@@ -138,7 +139,7 @@ export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotH
     let kept: SpotRecord | undefined
     const others = logs.filter(l => l.tripId !== tripId).flatMap(l => l.items.filter(i => i.visited && (!i.pref || i.pref === r.pref)).map(i => ({ l, i })))
     for (const { l, i } of others.sort((a, b) => Number(!a.i.pref) - Number(!b.i.pref))) {
-      if (kept || (unsure && !i.pref)) break // 残すと決まったら、それ以上は調べない（名前の取得に費用がかかる）
+      if (kept) break
       const name = await getName(i.placeId)
       if (!name) { unsure = true; continue }
       if (!isIt(name)) continue
@@ -149,6 +150,22 @@ export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotH
     if (kept || unsure) out.push(kept ?? r)
   }
   return out
+}
+
+type Place = { name: string; location: LatLng } | null
+/**
+ * 旅行の記録を保存するときの、書く記録（out）と名所の印（marks）。left は、行ったかどうかを確かめられずにそのまま残した印。
+ * Google から取る（live.fetch。費用がかかる）のは、今回チェックの付いた場所だけ。前の記録やほかの旅行の場所は、手元にある情報（live.known）だけで判断する
+ */
+export async function tripMarks<T extends TripLogItem>(tripId: string, items: T[], dateOf: (x: T) => string, coord: (x: T) => LatLng | null, recs: SpotRecord[], logs: TripLog[], data: PrefSpots[],
+  getPref: (lat: number, lng: number) => Promise<number | undefined>, live: { fetch: (id: string) => Promise<Place>; known: (id: string) => Promise<Place> }) {
+  const getName: GetName = async id => (await live.known(id))?.name
+  const { out, hits, seen } = await tripHits(tripId, items, dateOf, recs, logs.find(l => l.tripId === tripId), data, async x => {
+    const p = await live.fetch(x.placeId)
+    return { name: p?.name, coord: p?.location ?? coord(x) }
+  }, getPref, getName)
+  const keep = await otherTrips(tripId, recs, hits, logs, data, getName, seen, async id => { const c = (await live.known(id))?.location; return c && getPref(c.lat, c.lng) })
+  return { out, hits, marks: spotMarks(tripId, recs, hits, keep), left: keep.filter(r => r.fromTrip === tripId) }
 }
 
 /** 国土地理院の住所変換で、座標から都道府県コードを求める */

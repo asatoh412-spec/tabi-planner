@@ -23,6 +23,9 @@ export function fetchLive(id: string): Promise<Candidate | null> {
   return pending.get(id)!
 }
 
+/** 新しく取りに行かず、手元にあるもの（取っている途中のものは、その返事）だけを見る */
+export const known = (id: string): Promise<Candidate | null> => Promise.resolve(cache.get(id) ?? pending.get(id) ?? null)
+
 export function useLive(id: string | undefined): Candidate | null {
   const [c, setC] = useState<Candidate | null>(id ? cache.get(id) ?? null : null)
   useEffect(() => { if (id) fetchLive(id).then(setC) }, [id])

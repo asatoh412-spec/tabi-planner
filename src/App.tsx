@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react'
 import AreaPicker from './components/AreaPicker'
-import ConditionsForm, { type StartRequest } from './components/ConditionsForm'
+import ConditionsForm, { type Draft, type StartRequest } from './components/ConditionsForm'
 import Generating, { type Unsaved } from './components/Generating'
 import Settings from './components/Settings'
 import TripView from './components/TripView'
@@ -8,11 +8,11 @@ import { clearDbProblem, dbProblem, deleteTrip, listAreas, listTrips, purgeExpir
 import TripCard from './components/TripCard'
 const Records = lazy(() => import('./components/Records'))
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
-import type { Conditions, MapArea, Trip } from './types'
+import type { MapArea, Trip } from './types'
 
 type View =
   | { k: 'trips' } | { k: 'area'; fromForm?: boolean } | { k: 'settings' } | { k: 'records' }
-  | { k: 'new'; initial?: { name: string; conditions: Conditions; withEvents?: boolean } }
+  | { k: 'new'; initial?: Omit<Draft, 'withEvents'> & { withEvents?: boolean } }
   | { k: 'gen'; req: StartRequest } | { k: 'trip'; id: string }
 
 /** 記録の画面は後から読み込むので、圏外や、新しい版に替わった直後は読み込めないことがある。そのままだと画面全体が白くなる */
@@ -26,7 +26,7 @@ class LoadGuard extends Component<{ children: ReactNode; making: boolean; unsave
   }
 }
 
-function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain }: { open: (id: string) => void; create: () => void; draft: StartRequest | null; resume: () => void; making: boolean; failed: string; unsaved: Unsaved[]; saveAgain: (u: Unsaved) => Promise<void> }) {
+function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain }: { open: (id: string) => void; create: () => void; draft: Draft | null; resume: () => void; making: boolean; failed: string; unsaved: Unsaved[]; saveAgain: (u: Unsaved) => Promise<void> }) {
   const [trips, setTrips] = useState<Trip[] | null>(null) // null は読み込み前（まだ旅行が無いのとは分ける）
   const [areas, setAreas] = useState<MapArea[]>([])
   const [again, setAgain] = useState('') // 保存し直しても失敗したときの理由
@@ -57,8 +57,8 @@ function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain
 export default function App() {
   const [view, setView] = useState<View>(() => (new URLSearchParams(location.search).get('tab') === 'records' ? { k: 'records' } : { k: 'trips' }))
   // 入力中の条件（範囲の指定に行って戻っても消えないように。端末にも控える）
-  const [draft, setDraftState] = useState<StartRequest | null>(() => { try { const t = localStorage.getItem('tabi-draft'); return t ? JSON.parse(t) : null } catch { return null } })
-  const setDraft = useCallback((d: StartRequest | null) => { setDraftState(d); try { if (d) localStorage.setItem('tabi-draft', JSON.stringify(d)); else localStorage.removeItem('tabi-draft') } catch { /* 保存できなくても続行 */ } }, [])
+  const [draft, setDraftState] = useState<Draft | null>(() => { try { const t = localStorage.getItem('tabi-draft'); return t ? JSON.parse(t) : null } catch { return null } })
+  const setDraft = useCallback((d: Draft | null) => { setDraftState(d); try { if (d) localStorage.setItem('tabi-draft', JSON.stringify(d)); else localStorage.removeItem('tabi-draft') } catch { /* 保存できなくても続行 */ } }, [])
   const [online, setOnline] = useState(navigator.onLine)
   const [newer, setNewer] = useState(false)
   const [problem, setProblem] = useState(dbProblem)
@@ -92,7 +92,7 @@ export default function App() {
   // 入力中の条件は、旅行として保存できるまで消さない（失敗・キー未設定・再読み込みで入力し直しになるのを防ぐ）
   const onSaved = useCallback((req: StartRequest) => {
     setRev(n => n + 1)
-    const same = (d: StartRequest | null) => !!d && JSON.stringify(d.conditions) === JSON.stringify(req.conditions)
+    const same = (d: Draft | null) => !!d && JSON.stringify(d.conditions) === JSON.stringify(req.conditions)
     setDraftState(d => (same(d) ? null : d)) // 端末の控えが書けなくても、画面の控えは消す
     try { const t = localStorage.getItem('tabi-draft'); if (t && same(JSON.parse(t))) localStorage.removeItem('tabi-draft') } catch { /* 残っていても困らない */ }
   }, [])
