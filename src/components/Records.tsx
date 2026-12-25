@@ -186,15 +186,15 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
     try { await saveAll() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
   }
   async function saveAll() {
-    const { out, hits, marks, left } = await tripMarks(trip.id, items, x => plan.days[x.day].date, x => coordOf(x.stop), recs, logs, data, prefOf, { fetch: fetchLive, known })
+    const { out, hits, marks, left, oldDates } = await tripMarks(trip.id, items, x => plan.days[x.day].date, x => coordOf(x.stop), recs, logs, data, prefOf, { fetch: fetchLive, known })
     const matched = [...new Set(hits.filter(h => marks.some(m => m.id === h.id && m.visited)).map(h => h.name))]
     await saveTripRecord({ tripId: trip.id, tripName: trip.name, start: plan.days[0].date, end: plan.days.at(-1)!.date, items: out, memo: memo || undefined, extraPrefs: extra.length ? extra : undefined, savedAt: new Date().toISOString() }, marks)
     await onSaved() // 一覧と地図の集計を読み直す（このあと「← 戻る」で出ても、記録済みになっているように）
     const noPref = out.filter(x => x.visited && !x.pref).length
-    const leftNames = left.map(r => data.find(d => d.code === r.pref)?.spots.find(s => s.id === r.id)?.name ?? '名所')
-    if (!matched.length && !noPref && !left.length) { onBack(); return }
+    const namesOf = (rs: SpotRecord[]) => rs.map(r => data.find(d => d.code === r.pref)?.spots.find(s => s.id === r.id)?.name ?? '名所').join('、')
+    if (!matched.length && !noPref && !left.length && !oldDates.length) { onBack(); return }
     setSaved(true)
-    setMsg([matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : '', left.length ? `行ったかどうかを確かめられない名所の印は、そのまま残しました：${leftNames.join('、')}。外すときは、地図で県を選んで名所のチェックを外してください` : ''].filter(Boolean).join('。'))
+    setMsg([matched.length ? `名所リストにも印を付けました：${matched.join('、')}` : '', noPref ? `${noPref}か所は県を調べられず、地図の色に入っていません。つながる所でもう一度「記録を保存」を押すと調べ直します` : '', left.length ? `行ったかどうかを確かめられない名所の印は、そのまま残しました：${namesOf(left)}。外すときは、地図で県を選んで名所のチェックを外してください` : '', oldDates.length ? `行った日を確かめられず、前の日付を残しました：${oldDates.map(r => `${namesOf([r])} ${r.date}`).join('、')}。違うときは、地図で県を選んで名所の「メモ」から直してください` : ''].filter(Boolean).join('。'))
   }
 
   return (

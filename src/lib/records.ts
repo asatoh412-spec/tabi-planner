@@ -155,6 +155,7 @@ export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotH
 type Place = { name: string; location: LatLng } | null
 /**
  * 旅行の記録を保存するときの、書く記録（out）と名所の印（marks）。left は、行ったかどうかを確かめられずにそのまま残した印。
+ * oldDates は、日付が、前の記録で行った名前の分からない場所の日と同じで、自動の日付か手で直した日付か分からずに残した印。
  * Google から取る（live.fetch。費用がかかる）のは、今回チェックの付いた場所だけ。前の記録やほかの旅行の場所は、手元にある情報（live.known）だけで判断する
  */
 export async function tripMarks<T extends TripLogItem>(tripId: string, items: T[], dateOf: (x: T) => string, coord: (x: T) => LatLng | null, recs: SpotRecord[], logs: TripLog[], data: PrefSpots[],
@@ -165,7 +166,12 @@ export async function tripMarks<T extends TripLogItem>(tripId: string, items: T[
     return { name: p?.name, coord: p?.location ?? coord(x) }
   }, getPref, getName)
   const keep = await otherTrips(tripId, recs, hits, logs, data, getName, seen, async id => { const c = (await live.known(id))?.location; return c && getPref(c.lat, c.lng) })
-  return { out, hits, marks: spotMarks(tripId, recs, hits, keep), left: keep.filter(r => r.fromTrip === tripId) }
+  const marks = spotMarks(tripId, recs, hits, keep), log = logs.find(l => l.tripId === tripId), oldDates: SpotRecord[] = []
+  for (const m of marks) {
+    if (!m.visited || !hits.some(h => h.id === m.id) || hits.some(h => h.id === m.id && (h.date === m.date || h.autoDates?.includes(m.date!)))) continue
+    for (const i of log?.items ?? []) if (i.visited && addDays(log!.start, i.day) === m.date && !oldDates.includes(m) && !(await getName(i.placeId))) oldDates.push(m)
+  }
+  return { out, hits, marks, left: keep.filter(r => r.fromTrip === tripId), oldDates }
 }
 
 /** 国土地理院の住所変換で、座標から都道府県コードを求める */

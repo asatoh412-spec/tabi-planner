@@ -31,7 +31,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   const [originMsg, setOriginMsg] = useState('')
   const [wishText, setWishText] = useState(initial?.wish?.text ?? '')
   const [wishPri, setWishPri] = useState<Priority>(initial?.wish?.priority ?? 'must')
-  const [wishAdded, setWishAdded] = useState('')
+  const [wishAdded, setWishAdded] = useState<Wish>()
   const [withEvents, setWithEvents] = useState(initial?.withEvents ?? true)
   useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}) }) }, [name, c, withEvents, wishText, wishPri])
 
@@ -151,7 +151,8 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   /** 段を移る。「追加」を押していない希望が欄に残っていれば、一緒に足して知らせる */
   function go(k: number) {
     const w = addWish()
-    setWishAdded(w ? `希望に入れました：${PRI.find(p => p.v === w.priority)!.label}「${w.text}」` : '')
+    setWishAdded(w)
+    if (w) scrollTo(0, 0) // 知らせは上に出る
     setStep(k)
   }
 
@@ -167,13 +168,13 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   return (
     <section className="page">
       <ol className="stepper">{STEPS.map((t, k) => <li key={t} className={k === step ? 'on' : k < step ? 'done' : ''}><button onClick={() => (k <= step || c.areaIds.length) && go(k)}>{k + 1}. {t}</button></li>)}</ol>
-      {wishAdded && <p className="note" role="status">{wishAdded}</p>}
+      {wishAdded && <p className="note" role="status">希望に入れました：{PRI.find(p => p.v === wishAdded.priority)!.label}「{wishAdded.text}」</p>}
 
       {step === 0 && <>
         <h1>どこへ行きますか</h1>
       {presets.length > 0 && <div className="row">
         <span className="note">よく使う条件：</span>
-        {presets.map(p => <span key={p.id} className="chip"><button className="link" onClick={() => { setC({ ...emptyConditions(), ...structuredClone(p.conditions), wishes: p.conditions.wishes.map(w => ({ ...w, id: newId() })) }); setOriginQ(p.conditions.origin?.label ?? '') }}>{p.name}</button><button className="ghost" aria-label="削除" onClick={async () => { await deletePreset(p.id); setPresets(await listPresets()) }}>×</button></span>)}
+        {presets.map(p => <span key={p.id} className="chip"><button className="link" onClick={() => { setC({ ...emptyConditions(), ...structuredClone(p.conditions), wishes: [...p.conditions.wishes.filter(w => !wishAdded || !sameText(w.text, wishAdded.text)).map(w => ({ ...w, id: newId() })), ...(wishAdded ? [wishAdded] : []) /* いま知らせた希望は残す */] }); setOriginQ(p.conditions.origin?.label ?? '') }}>{p.name}</button><button className="ghost" aria-label="削除" onClick={async () => { await deletePreset(p.id); setPresets(await listPresets()) }}>×</button></span>)}
       </div>}
 
         <DestinationPicker areaIds={c.areaIds} onChange={ids => upd({ areaIds: ids })} />

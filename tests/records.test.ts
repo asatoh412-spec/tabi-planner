@@ -109,7 +109,7 @@ test('記録の保存：Google から取る回数は、2026-12-25 の改修の�
     }
     const before = await count('before'), now = await count('now')
     assert.deepEqual(now.calls, before.calls)
-    return [now.calls.length, ...now.r!.marks.map(m => [m.visited, m.date, m.fromTrip].join(' ')), ...now.r!.left.map(m => `残した ${m.id}`)]
+    return [now.calls.length, ...now.r!.marks.map(m => [m.visited, m.date, m.fromTrip].join(' ')), ...now.r!.left.map(m => `残した ${m.id}`), ...now.r!.oldDates.map(m => `日付 ${m.date}`)]
   }
   const B = (...items: TripLog['items']) => log({ tripId: 'B', start: '2026-12-20', items })
   const stay = 'true 2026-12-10 A', off = 'false 2026-12-10 ', kept = '残した 2:弘前城'
@@ -122,5 +122,6 @@ test('記録の保存：Google から取る回数は、2026-12-25 の改修の�
   assert.deepEqual(await save([true, true, false], [B(...far)]), [3, stay])
   assert.deepEqual(await save([false, true, false], [B(...far)]), [3, 'true 2026-12-11 A'])
   assert.deepEqual(await save([true, false, false], [B(...far)], { gone: ['a', 'b', 'c'] }), [4, stay, kept]) // 圏外など
-  assert.deepEqual(await save([false, true, false], [], { mine: [it('old', 0, true, 2), it('b', 1, true, 2)] }), [3, stay]) // 前の記録の場所が、もう予定に無い
+  assert.deepEqual(await save([false, true, false], [], { mine: [it('old', 0, true, 2), it('b', 1, true, 2)] }), [3, stay, '日付 2026-12-10']) // 前の記録の場所が、もう予定に無い
+  assert.deepEqual(await save([false, true, false], [], { mine: [it('old', 0, true, 2), it('b', 1, true, 2)], shown: ['old'] }), [3, stay]) // 別の所と分かれば、手で直した日付
 })
