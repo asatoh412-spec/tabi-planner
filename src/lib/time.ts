@@ -27,6 +27,14 @@ export const nightsOf = (start?: string | null, end?: string | null) => {
   const n = start && end ? Math.round((Date.parse(end.slice(0, 10)) - Date.parse(start.slice(0, 10))) / 864e5) : -1
   return n >= 0 ? n : null
 }
+/** 前の旅・「よく使う条件」・控えから入った日付の、出発日と泊数。出発日を選び直すときに、泊数を保つために持っておく */
+export interface Held { from: string; nights: number }
+export const heldOf = (start?: string | null, end?: string | null): Held | null => {
+  const nights = nightsOf(start, end)
+  return nights === null || start! < '1000' ? null : { from: start!.slice(0, 10), nights }
+}
+/** 選び直した出発日 v に合わせた帰る日。入ったときの出発日が過ぎていないときは、動かさない（undefined）。年を打っている途中（0002年など）も、まだ動かさない */
+export const heldEnd = (h: Held | null, v: string, now = today()) => (h && isPast(h.from, now) && v >= '1000' ? addDays(v, h.nights) : undefined)
 export const fmtNights = (n: number) => (n ? `${n}泊${n + 1}日` : '日帰り')
 /** 保存してある時点（UTCのISO形式）を日本時間の 'YYYY-MM-DD HH:mm' にする。そのまま切り出すと9時間ずれ、朝は日付も前の日になる */
 export const jst = (iso: string) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')

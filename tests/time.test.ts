@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import { checkOpen } from '../src/lib/hours'
-import { addDays, daysBetween, dow, fmtDate, fmtNights, fmtSpan, fromMin, isPast, jst, nightsOf, today, toMin } from '../src/lib/time'
+import { addDays, daysBetween, dow, fmtDate, fmtNights, fmtSpan, fromMin, heldEnd, heldOf, isPast, jst, nightsOf, today, toMin } from '../src/lib/time'
 import { showTime } from '../src/lib/schedule'
 import { bookingLinks, transitLinks } from '../src/lib/transit'
 
@@ -33,6 +33,16 @@ test('期間と泊数：年は今年と違うときだけ出す。泊数は年�
   assert.equal(fmtSpan('2027-05-01', null, '2027-02-10'), '5/1（土）〜未定')
   assert.deepEqual([nightsOf('2026-12-31T07:00', '2027-01-02T21:00'), nightsOf('2028-02-28T21:00', '2028-03-01T07:00'), nightsOf('2027-05-01', '2027-05-01'), nightsOf('2027-05-02', '2027-05-01'), nightsOf('2027-05-01', null)], [2, 2, 0, null, null])
   assert.deepEqual([fmtNights(0), fmtNights(2)], ['日帰り', '2泊3日'])
+})
+test('過ぎた日付の選び直し：入ってきた日付の泊数を保つ。過ぎていない日付・打っている途中の年では、帰る日を動かさない', () => {
+  const h = heldOf('2027-05-01T07:00', '2027-05-05T21:00')
+  assert.deepEqual(h, { from: '2027-05-01', nights: 4 })
+  assert.equal(heldEnd(h, '2028-12-30', '2028-02-10'), '2029-01-03')
+  assert.equal(heldEnd(h, '2027-05-02', '2027-05-01'), undefined) // きょう出発
+  assert.equal(heldEnd(h, '2027-05-03', '2027-05-02'), '2027-05-07')
+  assert.deepEqual(['', '0002-05-01', '0202-05-01'].map(v => heldEnd(h, v, '2028-02-10')), [undefined, undefined, undefined])
+  assert.deepEqual([heldOf(null, '2027-05-05'), heldOf('2027-05-06', '2027-05-05'), heldOf('0020-05-01', '2027-05-05')], [null, null, null])
+  assert.equal(heldEnd(null, '2028-05-01', '2028-02-10'), undefined)
 })
 test('日付の足し算と日数（月末・年末・うるう日）', () => {
   assert.equal(addDays('2026-12-31', 1), '2027-01-01')
