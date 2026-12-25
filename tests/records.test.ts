@@ -125,3 +125,33 @@ test('記録の保存：Google から取る回数は、2026-12-25 の改修の�
   assert.deepEqual(await save([false, true, false], [], { mine: [it('old', 0, true, 2), it('b', 1, true, 2)] }), [3, stay, '日付 2026-12-10']) // 前の記録の場所が、もう予定に無い
   assert.deepEqual(await save([false, true, false], [], { mine: [it('old', 0, true, 2), it('b', 1, true, 2)], shown: ['old'] }), [3, stay]) // 別の所と分かれば、手で直した日付
 })
+test('記録の名所の ID：保存のときに残し、別の旅行の印を、Google から取らずに外す・残す。ID の無い古い記録は今までどおり', async () => {
+  const at = { lat: 40, lng: 140 }, names: Record<string, string> = { a: '弘前城', b: 'ねぶた', c: '食堂' }
+  const open = async (o: { went: boolean[]; other: TripLog; mine?: TripLog; date?: string; gone?: boolean; list?: PrefSpots[] }) => {
+    const items = o.went.map((visited, day) => { const old = o.mine?.items.find(i => i.placeId === 'abc'[day] && i.day === day); return { placeId: 'abc'[day], kind: 'sight' as const, day, visited, pref: old?.pref, spot: old?.spot } })
+    const calls: string[] = [], seen = new Set(o.gone ? [] : ['a', 'b', 'c'])
+    const known = async (id: string) => (seen.has(id) ? { name: names[id], location: at } : null)
+    const before = JSON.stringify(o.other)
+    const r = await tripMarks('A', items, x => `2026-12-1${x.day}`, () => null, [rec('2:弘前城', { date: o.date ?? '2026-12-10', fromTrip: 'A' })], [...(o.mine ? [o.mine] : []), o.other], o.list ?? data, async () => 2, { fetch: async id => { if (!seen.has(id)) calls.push(id); return known(id) }, known })
+    assert.equal(JSON.stringify(o.other), before) // 別の旅行の記録は書き換えない
+    return { spots: r.out.map(i => i.spot), marks: r.marks.map(m => [m.visited, m.date, m.fromTrip].join(' ')), left: r.left.length, oldDates: r.oldDates.length, calls: calls.length }
+  }
+  const B = (spot: string | null | undefined, pref: number | undefined = 2) => log({ tripId: 'B', start: '2026-12-20', items: [{ placeId: 'z', kind: 'sight', day: 1, visited: true, pref, spot }] })
+  const off = { spots: [undefined, undefined, undefined], left: 0, oldDates: 0, calls: 0 }, none = { ...off, marks: ['false 2026-12-10 '] }
+  assert.deepEqual((await open({ went: [true, true, true], other: B(null) })).spots, ['2:弘前城', '2:ねぶた', null])
+  assert.deepEqual(await open({ went: [false, false, false], other: B(null) }), none) // 別の旅行で行ったのは、名所ではない
+  assert.deepEqual(await open({ went: [false, false, false], other: B('2:ねぶた') }), none)
+  assert.deepEqual(await open({ went: [false, false, false], other: B('2:弘前城') }), { ...off, marks: ['true 2026-12-21 B'] })
+  const kept = { ...off, marks: ['true 2026-12-10 A'], left: 1 }
+  assert.deepEqual(await open({ went: [false, false, false], other: B(undefined) }), kept) // 古い記録
+  assert.deepEqual(await open({ went: [false, false, false], other: B('2:弘前城（前の名前）') }), kept) // リストの名前が変わって、無くなった ID
+  assert.deepEqual(await open({ went: [false, false, false], other: B('1:五稜郭', undefined) }), none)
+  // この旅行の前の記録に ID があれば、名前が取れなくても（圏外など）名所が分かる
+  const mine = log({ tripId: 'A', start: '2026-12-10', items: [{ placeId: 'a', kind: 'sight', day: 0, visited: true, pref: 2, spot: '2:弘前城' }, { placeId: 'c', kind: 'sight', day: 2, visited: true, pref: 2, spot: null }] })
+  assert.deepEqual(await open({ went: [true, false, false], other: B(null), mine, gone: true }), { spots: ['2:弘前城', undefined, null], marks: ['true 2026-12-10 A'], left: 0, oldDates: 0, calls: 1 })
+  assert.deepEqual(await open({ went: [false, false, true], other: B(null), mine, gone: true }), { spots: ['2:弘前城', undefined, null], marks: ['false 2026-12-10 '], left: 0, oldDates: 0, calls: 1 })
+  // 予定に無くなった場所が前の記録にある：ID があれば、その日が自動の日付かどうかが分かる
+  const old = (spot?: string | null) => log({ tripId: 'A', start: '2026-12-10', items: [{ placeId: 'old', kind: 'sight', day: 1, visited: true, pref: 2, spot }, { placeId: 'a', kind: 'sight', day: 0, visited: true, pref: 2 }] })
+  const run = async (spot?: string | null) => { const r = await open({ went: [true, false, false], other: B(null), mine: old(spot), date: '2026-12-11' }); return [r.marks[0], r.oldDates] }
+  assert.deepEqual([await run('2:弘前城'), await run(null), await run()], [['true 2026-12-10 A', 0], ['true 2026-12-11 A', 0], ['true 2026-12-11 A', 1]])
+})

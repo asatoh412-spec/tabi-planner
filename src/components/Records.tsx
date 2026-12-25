@@ -172,7 +172,7 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
   const plan = trip.plans.find(p => p.id === trip.adoptedPlanId) ?? trip.plans[0]
   const base: (TripLogItem & { stop: Stop })[] = plan.days.flatMap((d, di) => [...d.stops, ...(d.lodging ? [d.lodging] : [])].map(stop => {
     const old = log?.items.find(i => i.placeId === stop.placeId && i.day === di)
-    return { placeId: stop.placeId, kind: stop.kind, day: di, visited: old?.visited ?? false, memo: old?.memo, pref: old?.pref, stop }
+    return { placeId: stop.placeId, kind: stop.kind, day: di, visited: old?.visited ?? false, memo: old?.memo, pref: old?.pref, spot: old?.spot, stop }
   }))
   const [items, setItems] = useState(base)
   const [memo, setMemo] = useState(log?.memo ?? '')

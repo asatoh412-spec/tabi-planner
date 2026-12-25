@@ -82,50 +82,56 @@ export function spotMarks(tripId: string, recs: SpotRecord[], hits: SpotHit[], k
   return [...marks.values()]
 }
 
+/** 記録に残した名所の ID で、その名所かどうかを答える。分からなければ undefined（ID の無い古い記録や、リストの名前が変わって、同じ県のリストに無くなった ID） */
+const isSpot = (i: { spot?: string | null }, id: string, spots: PrefSpots['spots']): boolean | undefined =>
+  i.spot === undefined ? undefined : i.spot === id || (i.spot === null || i.spot.split(':')[0] !== id.split(':')[0] || spots.some(s => s.id === i.spot) ? false : undefined)
+
 type GetName = (placeId: string) => Promise<string | undefined>
 /**
  * 前の記録で、この場所に自動で付けた日付。別の場所に入れ替わっていたら、前の記録で行った日を全部。
  * mark（今の印）の日付が、同じ名所に当たる別の場所（「弘前公園」と「弘前城」など）に行った日なら、それも自動で付けた日付
  */
 export async function autoDates(log: TripLog | undefined, placeId: string, mark?: SpotRecord, spots: PrefSpots['spots'] = [], getName: GetName = async () => undefined): Promise<string[]> {
-  const went = (log?.items.filter(i => i.visited) ?? []).map(i => ({ id: i.placeId, date: addDays(log!.start, i.day) }))
+  const went = (log?.items.filter(i => i.visited) ?? []).map(i => ({ id: i.placeId, spot: i.spot, date: addDays(log!.start, i.day) }))
   const same = went.filter(i => i.id === placeId)
   const out = (same.length ? same : went).map(i => i.date)
   for (const i of went) {
     if (!mark || i.date !== mark.date || out.includes(i.date)) continue
-    const name = await getName(i.id)
-    if (name && matchSpot(name, spots)?.id === mark.id) out.push(i.date)
+    const known = isSpot(i, mark.id, spots), name = known === undefined ? await getName(i.id) : undefined
+    if (known || (name && matchSpot(name, spots)?.id === mark.id)) out.push(i.date)
   }
   return out
 }
 
-/** この旅行で行った所の名前と県（取れなかったものは空） */
-export interface Seen { name?: string; pref?: number }
-/** 旅行の記録で行った所の県を調べ、名所リストの同じ名前の場所を探す */
+/** この旅行で行った所の名前・県・名所の ID（分からなかったものは空） */
+export interface Seen { name?: string; pref?: number; spot?: string | null }
+/** 旅行の記録で行った所の県を調べ、名所リストの同じ名前の場所を探す。名前が取れないときは、前に記録した名所の ID を使う */
 export async function tripHits<T extends TripLogItem>(tripId: string, items: T[], dateOf: (x: T) => string, recs: SpotRecord[], log: TripLog | undefined, data: PrefSpots[],
   look: (x: T) => Promise<{ name?: string; coord?: LatLng | null }>, getPref: (lat: number, lng: number) => Promise<number | undefined>, getName: GetName): Promise<{ out: TripLogItem[]; hits: (SpotHit & { name: string })[]; seen: Seen[] }> {
   const out: TripLogItem[] = [], hits: (SpotHit & { name: string })[] = [], seen: Seen[] = []
   for (const x of items) {
-    let pref = x.pref
+    let pref = x.pref, spot = x.spot
     if (x.visited) {
       const { name, coord } = await look(x)
       if (!pref && coord) pref = await getPref(coord.lat, coord.lng)
-      seen.push({ name, pref })
       const p = data.find(d => d.code === pref)
-      const hit = p && name ? matchSpot(name, p.spots) : undefined
+      const hit = p && (name ? matchSpot(name, p.spots) : p.spots.find(s => s.id === spot))
+      if (p && name) spot = hit?.id ?? null
+      seen.push({ name, pref, spot })
       if (hit) {
         const mark = recs.find(r => r.id === hit.id && r.visited && r.fromTrip === tripId)
         const was = log?.items.some(i => i.visited && i.placeId === x.placeId && i.day === x.day) ? addDays(log.start, x.day) : undefined
         hits.push({ id: hit.id, name: hit.name, pref: p!.code, date: dateOf(x), memo: x.memo, was, autoDates: await autoDates(log, x.placeId, mark, p!.spots, getName) })
       }
     }
-    out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref })
+    out.push({ placeId: x.placeId, kind: x.kind, day: x.day, visited: x.visited, memo: x.memo || undefined, pref, spot })
   }
   return { out, hits, seen }
 }
 
 /**
  * この旅行の記録から外れる印のうち、残すもの。ほかの旅行の記録で同じ名所に行っていれば、その旅行の印にする。
+ * 記録に名所の ID が残っていれば、それで決める。無ければ名前で比べる。
  * 県が入っていない記録（調べられなかった）は、名前が合ったら getPref で県も確かめる。
  * getName と getPref は、手元にある情報だけで答える（ほかの旅行の場所を Google に取りに行くと、場所の数だけ費用が増える）。
  * 名前か県が分からず確かめられないときは、消さずにそのまま残す。seen は、この旅行で行った所
@@ -135,11 +141,14 @@ export async function otherTrips(tripId: string, recs: SpotRecord[], hits: SpotH
   for (const r of recs.filter(r => r.visited && r.fromTrip === tripId && !hits.some(h => h.id === r.id))) {
     const spots = data.find(d => d.code === r.pref)?.spots ?? []
     const isIt = (name: string) => matchSpot(name, spots)?.id === r.id
-    let unsure = seen.some(x => (!x.pref || x.pref === r.pref) && (!x.name || isIt(x.name)))
+    let unsure = seen.some(x => (!x.pref || x.pref === r.pref) && (isSpot(x, r.id, spots) ?? (!x.name || isIt(x.name))))
     let kept: SpotRecord | undefined
     const others = logs.filter(l => l.tripId !== tripId).flatMap(l => l.items.filter(i => i.visited && (!i.pref || i.pref === r.pref)).map(i => ({ l, i })))
     for (const { l, i } of others.sort((a, b) => Number(!a.i.pref) - Number(!b.i.pref))) {
       if (kept) break
+      const known = isSpot(i, r.id, spots)
+      if (known) kept = { ...r, date: addDays(l.start, i.day), fromTrip: l.tripId }
+      if (known !== undefined) continue
       const name = await getName(i.placeId)
       if (!name) { unsure = true; continue }
       if (!isIt(name)) continue
@@ -169,7 +178,7 @@ export async function tripMarks<T extends TripLogItem>(tripId: string, items: T[
   const marks = spotMarks(tripId, recs, hits, keep), log = logs.find(l => l.tripId === tripId), oldDates: SpotRecord[] = []
   for (const m of marks) {
     if (!m.visited || !hits.some(h => h.id === m.id) || hits.some(h => h.id === m.id && (h.date === m.date || h.autoDates?.includes(m.date!)))) continue
-    for (const i of log?.items ?? []) if (i.visited && addDays(log!.start, i.day) === m.date && !oldDates.includes(m) && !(await getName(i.placeId))) oldDates.push(m)
+    for (const i of log?.items ?? []) if (i.visited && addDays(log!.start, i.day) === m.date && !oldDates.includes(m) && isSpot(i, m.id, data.find(d => d.code === m.pref)?.spots ?? []) === undefined && !(await getName(i.placeId))) oldDates.push(m)
   }
   return { out, hits, marks, left: keep.filter(r => r.fromTrip === tripId), oldDates }
 }

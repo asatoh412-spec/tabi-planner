@@ -247,6 +247,8 @@ export interface TripLogItem {
   memo?: string
   /** 国土地理院の住所変換で求めた都道府県コード */
   pref?: number
+  /** 名所リスト（同梱）のどれに当たるか（ListSpot.id）。null は、どれにも当たらないと確かめたもの。無ければ分からない（2026-12-25 より前の記録、名前か県が取れなかったとき） */
+  spot?: string | null
 }
 export interface TripLog {
   tripId: string
