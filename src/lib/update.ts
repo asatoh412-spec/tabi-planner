@@ -1,4 +1,6 @@
 /** 新しい版の確認と、データ（キー・旅行）を消さずに古い版の残りだけを片付ける更新 */
+import { rewind } from './nav'
+
 export const BUILD = __BUILD__
 
 export async function latestBuild(): Promise<string | null> {
@@ -12,6 +14,7 @@ export async function latestBuild(): Promise<string | null> {
 export async function hardUpdate() {
   try { for (const r of (await navigator.serviceWorker?.getRegistrations()) ?? []) await r.unregister() } catch { /* なし */ }
   try { for (const k of await caches.keys()) await caches.delete(k) } catch { /* なし */ }
+  await rewind()
   location.replace(`${location.pathname}?v=${Date.now()}`)
 }
 

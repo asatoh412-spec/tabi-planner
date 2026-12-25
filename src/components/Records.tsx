@@ -11,15 +11,18 @@ import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, Stop, Trip, TripLog,
 type Mode = 'rate' | 'level'
 const CATS = ['自然', '寺社', '城・史跡', '街並み・建物', '博物館・美術館', '温泉', '公園・庭園', '祭り・体験', 'その他']
 
-export default function Records() {
+/** 記録の中で開いている画面（県の名所か、旅行のあとの記録）。端末の「戻る」で地図に戻れるよう、App の画面の移り変わりに入れる */
+export type RecordsSub = { pref: number } | { trip: string }
+
+export default function Records({ sub, open, back }: { sub?: RecordsSub; open: (s: RecordsSub) => void; back: () => void }) {
   const [data, setData] = useState<PrefSpots[] | null>(null)
   const [spots, setSpots] = useState<SpotRecord[]>([])
   const [prefs, setPrefs] = useState<PrefRecord[]>([])
   const [logs, setLogs] = useState<TripLog[]>([])
   const [trips, setTrips] = useState<Trip[]>([])
   const [mode, setMode] = useState<Mode>(() => { try { return (localStorage.getItem('tabi-rec-mode') as Mode) || 'rate' } catch { return 'rate' } })
-  const [pref, setPref] = useState<number | null>(null)
-  const [logTrip, setLogTrip] = useState<string | null>(null)
+  const pref = sub && 'pref' in sub ? sub.pref : null, logTrip = sub && 'trip' in sub ? sub.trip : null
+  const setPref = (pref: number) => open({ pref })
   const reload = async () => { setSpots(await listSpotRecs()); setPrefs(await listPrefRecs()); setLogs(await listTripLogs()); setTrips(await listTrips()) }
   const [failed, setFailed] = useState(false)
   useEffect(() => { loadSpots().then(setData, () => setFailed(true)); reload() }, [])
@@ -28,9 +31,9 @@ export default function Records() {
   if (failed) throw new Error('名所リストを読み込めませんでした') // App の LoadGuard が案内を出す
   if (!data) return <section className="page"><p className="note">名所リストを読み込んでいます…</p></section>
 
-  if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={() => setPref(null)} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
+  if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={back} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
   const trip = logTrip ? trips.find(t => t.id === logTrip) : undefined
-  if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} logs={logs} recs={spots} onBack={() => setLogTrip(null)} onSaved={reload} />
+  if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} logs={logs} recs={spots} onBack={back} onSaved={reload} />
 
   const all = [...stats.values()]
   const total = all.reduce((a, s) => a + s.total, 0), visited = all.reduce((a, s) => a + s.visited, 0)
@@ -84,7 +87,7 @@ export default function Records() {
           const l = logs.find(x => x.tripId === t.id)
           return <li key={t.id}>
             <span><b>{t.name}</b><br /><small className="note">{daysOf(t)[0].date}〜{daysOf(t).at(-1)!.date}{l ? `・記録済み（${l.items.filter(i => i.visited).length}か所）` : '・未記録'}</small></span>
-            <button className={l ? '' : 'primary'} style={{ marginLeft: 'auto' }} onClick={() => setLogTrip(t.id)}>{l ? '直す' : '記録する'}</button>
+            <button className={l ? '' : 'primary'} style={{ marginLeft: 'auto' }} onClick={() => open({ trip: t.id })}>{l ? '直す' : '記録する'}</button>
           </li>
         })}
       </ul>

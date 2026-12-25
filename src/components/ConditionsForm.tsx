@@ -22,7 +22,7 @@ export type Draft = StartRequest & { from?: string; wish?: { text: string; prior
 
 const sameText = (a: string, b: string) => a.normalize('NFKC') === b.normalize('NFKC')
 
-export default function ConditionsForm({ initial, onStart, onDraft }: { initial?: Omit<Draft, 'withEvents'> & { withEvents?: boolean }; onStart: (r: StartRequest) => void; onDraft?: (d: Draft) => void }) {
+export default function ConditionsForm({ initial, step, onStep, onStart, onDraft }: { initial?: Draft; step: number; onStep: (k: number) => void; onStart: (r: StartRequest) => void; onDraft?: (d: Draft) => void }) {
   const [name, setName] = useState(initial?.name ?? '')
   const [c, setC] = useState<Conditions>(initial ? normalizeConditions(initial.conditions) : emptyConditions())
   const [areas, setAreas] = useState<MapArea[]>([])
@@ -59,7 +59,6 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
   const [gwBusy, setGwBusy] = useState(false)
   const [gwEdit, setGwEdit] = useState(false)
   const [homeEdit, setHomeEdit] = useState(false)
-  const [step, setStep] = useState(initial?.wish ? 2 : initial?.conditions.areaIds?.length ? 3 : 0)
   const [timeDetail, setTimeDetail] = useState(false)
   const [times, setTimes] = useState({ leave: '07:00', ret: '21:00', home: false })
   useEffect(() => { getSettings().then(st => setTimes({ leave: st.leaveTime || '07:00', ret: st.returnTime || '21:00', home: !!st.home && (st.homeTravelBasis ?? true) })) }, [])
@@ -153,13 +152,15 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
     upd({ wishes: old ? c.wishes.map(x => (x === old ? w : x)) : [...c.wishes, w] })
     return w
   }
-  /** 段を移る。「追加」を押していない希望が欄に残っていれば、一緒に足して知らせる */
-  function go(k: number) {
+  // 段を移ったとき（端末の「戻る」でも）、「追加」を押していない希望が欄に残っていれば、一緒に足して知らせる
+  const at = useRef(step)
+  useEffect(() => {
+    if (at.current === step) return
+    at.current = step
     const w = addWish()
     setWishAdded(w)
     if (w) scrollTo(0, 0) // 知らせは上に出る
-    setStep(k)
-  }
+  }, [step])
 
   const musts = c.wishes.filter(w => w.priority === 'must')
   const angleOptions = [...ANGLES, ...(musts.length >= 2 ? musts.map(m => `${m.text}を優先`) : [])]
@@ -172,7 +173,7 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
 
   return (
     <section className="page">
-      <ol className="stepper">{STEPS.map((t, k) => <li key={t} className={k === step ? 'on' : k < step ? 'done' : ''}><button onClick={() => (k <= step || c.areaIds.length) && go(k)}>{k + 1}. {t}</button></li>)}</ol>
+      <ol className="stepper">{STEPS.map((t, k) => <li key={t} className={k === step ? 'on' : k < step ? 'done' : ''}><button onClick={() => (k <= step || c.areaIds.length) && onStep(k)}>{k + 1}. {t}</button></li>)}</ol>
       {wishAdded && <p className="note" role="status">希望に入れました：{PRI.find(p => p.v === wishAdded.priority)!.label}「{wishAdded.text}」</p>}
 
       {step === 0 && <>
@@ -280,10 +281,10 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
         {problem && <p className="err">{problem}</p>}
         {gwWait && <p className="note">玄関口を選び終わると作れます。「1. 行き先」で玄関口を自分で決めれば、待たずに作れます。</p>}
         <dl className="summary">
-          <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => go(0)}>変える</button></dd>
-          <dt>日程</dt><dd>{[c.start || c.end ? `${fmtD(c.start)}〜${fmtD(c.end)}` : '未定', c.start && (c.startBasis === 'home' ? `家を${c.start.slice(11, 16)}に出る` : `玄関口に${c.start.slice(11, 16)}着`), c.end && (c.endBasis === 'home' ? `家に${c.end.slice(11, 16)}着` : `玄関口を${c.end.slice(11, 16)}発`)].filter(Boolean).join('・')} <button className="link small" onClick={() => go(1)}>変える</button></dd>
+          <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => onStep(0)}>変える</button></dd>
+          <dt>日程</dt><dd>{[c.start || c.end ? `${fmtD(c.start)}〜${fmtD(c.end)}` : '未定', c.start && (c.startBasis === 'home' ? `家を${c.start.slice(11, 16)}に出る` : `玄関口に${c.start.slice(11, 16)}着`), c.end && (c.endBasis === 'home' ? `家に${c.end.slice(11, 16)}着` : `玄関口を${c.end.slice(11, 16)}発`)].filter(Boolean).join('・')} <button className="link small" onClick={() => onStep(1)}>変える</button></dd>
           <dt>移動</dt><dd>{({ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' } as Record<string, string>)[c.mode ?? ''] ?? 'おまかせ'}・{c.pace ? PACE_LIMITS[c.pace].label : 'ペースおまかせ'}</dd>
-          <dt>希望</dt><dd>{c.wishes.length ? c.wishes.map(w => `${PRI.find(p => p.v === w.priority)!.label}：${w.text}`).join('、') : 'おまかせ'} <button className="link small" onClick={() => go(2)}>変える</button></dd>
+          <dt>希望</dt><dd>{c.wishes.length ? c.wishes.map(w => `${PRI.find(p => p.v === w.priority)!.label}：${w.text}`).join('、') : 'おまかせ'} <button className="link small" onClick={() => onStep(2)}>変える</button></dd>
         </dl>
       <label>旅行の名前<input value={name} onChange={e => setName(e.target.value)} placeholder="例：弘前 秋（空欄なら行き先の名前）" /></label>
 
@@ -297,10 +298,10 @@ export default function ConditionsForm({ initial, onStart, onDraft }: { initial?
       </>}
 
       <div className="row sticky-actions">
-        {step > 0 && <button onClick={() => go(step - 1)}>戻る</button>}
+        {step > 0 && <button onClick={() => onStep(step - 1)}>戻る</button>}
         {step === 3 && <button onClick={async () => { const n = prompt('この条件の名前'); if (n) { await savePreset({ id: newId(), name: n, conditions: c, savedAt: new Date().toISOString() }); setPresets(await listPresets()) } }}>よく使う条件に保存</button>}
         {step < 3
-          ? <button className="primary" disabled={!canNext} onClick={() => go(step + 1)}>{step === 0 && !c.areaIds.length ? '行き先を選んでください' : '次へ'}</button>
+          ? <button className="primary" disabled={!canNext} onClick={() => onStep(step + 1)}>{step === 0 && !c.areaIds.length ? '行き先を選んでください' : '次へ'}</button>
           : <button className="primary" disabled={!c.areaIds.length || !!problem || gwWait} onClick={() => onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })}>{gwWait ? '玄関口を選択中…' : 'プランを作る'}</button>}
       </div>
     </section>

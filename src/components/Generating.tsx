@@ -20,6 +20,9 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
   const [stopping, setStopping] = useState(false)
   // できたのに端末に保存できなかった旅行（費用がかかっているので捨てず、保存し直せるようにする）
   const [unsaved, setUnsaved] = useState<Trip | null>(null)
+  // 端末の「戻る」などでほかの画面に移っても捨てず、旅行一覧から保存し直せるようにする
+  const keep = useRef<Unsaved | null>(null)
+  useEffect(() => () => { if (keep.current) onUnsaved(keep.current) }, [onUnsaved])
   const [partial, setPartial] = useState<{ id: string; msg: string } | null>(null)
   // ほかの画面に移ったあとに完成しても、開いている画面から引き戻さない（旅行一覧に出る）
   const shown = useRef(true)
@@ -89,7 +92,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
         const trip: Trip = { id: newId(), name: req.name, conditions: c, plans, adoptedPlanId: null, events, createdAt: new Date().toISOString() }
         try { await saveTrip(trip) } catch (e) {
           if (!shown.current) { onUnsaved({ req: req0, trip, partial: failed }); return } // この画面はもう無いので、旅行一覧から保存し直せるようにする
-          setUnsaved(trip); throw e
+          keep.current = { req: req0, trip, partial: failed }; setUnsaved(trip); throw e
         }
         onSaved(req0)
         progress(`完了：${meter.summary()}`)
@@ -115,8 +118,8 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
       </div>}
       {error
         ? <><p className="err">{error}</p>
-          {unsaved && <><p className="note">プランはできています。空き容量を作ってから、この画面のまま保存し直してください（ほかの画面に移ると消えます）。</p>
-            <button className="primary" onClick={() => saveTrip(unsaved).then(() => { onSaved(req0); onDone(unsaved.id) }, e => setError((e as Error).message))}>もう一度保存する</button></>}
+          {unsaved && <><p className="note">プランはできています。空き容量を作ってから、この画面のまま保存し直してください（ほかの画面に移っても、「旅行」の一覧から保存し直せます。アプリを閉じるか読み込み直すと消えます）。</p>
+            <button className="primary" onClick={() => saveTrip(unsaved).then(() => { keep.current = null; onSaved(req0); onDone(unsaved.id) }, e => setError((e as Error).message))}>もう一度保存する</button></>}
           <button onClick={onCancel}>条件に戻る</button></>
         : partial
           ? <><p className="err">{partial.msg}</p><button className="primary" onClick={() => onDone(partial.id)}>できた案を見る</button></>

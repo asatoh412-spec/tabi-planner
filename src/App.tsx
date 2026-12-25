@@ -6,15 +6,17 @@ import Settings from './components/Settings'
 import TripView from './components/TripView'
 import { clearDbProblem, dbProblem, deleteTrip, getSettings, getTrip, listAreas, listTrips, purgeExpiredGoogleCoords, saveTrip } from './db'
 import TripCard from './components/TripCard'
+import type { RecordsSub } from './components/Records'
 const Records = lazy(() => import('./components/Records'))
 import { chosen, draftHasInput } from './lib/draft'
 import { canLeave } from './lib/leave'
+import { useNav } from './lib/nav'
 import { BUILD, hardUpdate, latestBuild } from './lib/update'
 import type { Conditions, MapArea, Trip } from './types'
 
 type View =
-  | { k: 'trips' } | { k: 'area'; fromForm?: boolean } | { k: 'settings' } | { k: 'records' }
-  | { k: 'new'; initial?: Omit<Draft, 'withEvents'> & { withEvents?: boolean } }
+  | { k: 'trips' } | { k: 'area'; fromForm?: boolean } | { k: 'settings' } | { k: 'records'; sub?: RecordsSub }
+  | { k: 'new'; form: number; step: number } // form は何回目に開いた条件の画面か（中身は入力中の控え）
   | { k: 'gen'; req: StartRequest } | { k: 'trip'; id: string }
 
 /** 記録の画面は後から読み込むので、圏外や、新しい版に替わった直後は読み込めないことがある。そのままだと画面全体が白くなる */
@@ -57,7 +59,6 @@ function Trips({ open, create, draft, resume, making, failed, unsaved, saveAgain
 }
 
 export default function App() {
-  const [view, setView] = useState<View>(() => (new URLSearchParams(location.search).get('tab') === 'records' ? { k: 'records' } : { k: 'trips' }))
   // 入力中の条件（範囲の指定に行って戻っても消えないように。端末にも控える）
   const [draft, setDraftState] = useState<Draft | null>(() => { try { const t = localStorage.getItem('tabi-draft'); return t ? JSON.parse(t) : null } catch { return null } })
   const setDraft = useCallback((d: Draft | null) => { setDraftState(d); try { if (d) localStorage.setItem('tabi-draft', JSON.stringify(d)); else localStorage.removeItem('tabi-draft') } catch { /* 保存できなくても続行 */ } }, [])
@@ -81,11 +82,29 @@ export default function App() {
     addEventListener('online', on); addEventListener('offline', off)
     return () => { removeEventListener('online', on); removeEventListener('offline', off) }
   }, [])
-  const onDone = useCallback((id: string) => setView({ k: 'trip', id }), [])
   // 作成中の条件（ほかの画面に移っても作成は続くので、一覧で知らせる）・その間の失敗の理由・一覧の読み直しの印
   const [making, setMaking] = useState<string[]>([])
   const [failed, setFailed] = useState('')
   const [rev, setRev] = useState(0)
+  const isMaking = (d: { conditions: Conditions }) => making.includes(JSON.stringify(d.conditions))
+  // 画面の移り変わり。端末の「戻る」・ブラウザーの戻るでも、1つ前の画面に戻る
+  const form = useRef(0)
+  const { view, push, replace, backTo } = useNav<View>(() => (new URLSearchParams(location.search).get('tab') === 'records' ? { k: 'records' } : { k: 'trips' }), (v, back) => {
+    // 予定の画面からは「← 旅行一覧」と同じく一覧へ。作っている間に戻るときも一覧へ（条件の画面に戻すと、同じものを二重に作れてしまう）
+    if (back && (view.k === 'trip' || (view.k === 'gen' && isMaking(view.req)))) return v.k === 'trips'
+    // 作る画面は、開くと作り始めるので、履歴からは出さない。条件の画面は、その控えが残っているときだけ
+    return v.k === 'gen' ? false : v.k === 'new' ? v.form === form.current && !!draft && !isMaking(draft) : true
+  }, canLeave)
+  const home = () => { if (!backTo(v => v.k === 'trips')) push({ k: 'trips' }) }
+  const back = () => { backTo(() => true) }
+  /** 条件の画面を開く。控えの続きは、行き先が決まっていれば確認の段から */
+  const openForm = (d: Draft | null) => { setDraft(d); push({ k: 'new', form: ++form.current, step: d?.wish ? 2 : d?.conditions.areaIds?.length ? 3 : 0 }) }
+  /** 条件の段を移る。通ってきた段なら、履歴もそこへ戻る */
+  const goStep = (form: number, now: number, step: number) => {
+    if (step === now || backTo(v => v.k === 'new' && v.form === form && v.step === step)) return
+    if (step < now) replace({ k: 'new', form, step }); else push({ k: 'new', form, step })
+  }
+  const onDone = useCallback((id: string) => replace({ k: 'trip', id }), [replace])
   const onMaking = useCallback((req: StartRequest, on: boolean) => {
     const k = JSON.stringify(req.conditions)
     if (on) setFailed('')
@@ -116,7 +135,7 @@ export default function App() {
     try {
       const has = await Promise.all([getSettings(), listAreas(), listTrips()]).then(([s, a, t]) => draftHasInput(draft, s, a, t, next), () => true)
       const which = draft.name ? `（${draft.name}）` : ''
-      return !has || confirm(`${making.includes(JSON.stringify(draft.conditions)) ? `いま作っている旅行${which}の、入力の控えが消えます（作れなかったときは、入力し直しになります）` : `入力中の旅行計画${which}が消えます`}。${next ? 'この旅行の条件に置き換えて' : '新しい旅行を始めて'}よいですか？`)
+      return !has || confirm(`${isMaking(draft) ? `いま作っている旅行${which}の、入力の控えが消えます（作れなかったときは、入力し直しになります）` : `入力中の旅行計画${which}が消えます`}。${next ? 'この旅行の条件に置き換えて' : '新しい旅行を始めて'}よいですか？`)
     } finally { asking.current = false }
   }
   const tab = view.k === 'new' || view.k === 'gen' || view.k === 'trip' ? 'trips' : view.k
@@ -126,18 +145,18 @@ export default function App() {
       {!online && <div className="offline no-print">オフラインです（このアプリはオンラインで使います）</div>}
       {problem && <div className="err page no-print db-problem" role="alert">{problem} <button className="small" onClick={() => { clearDbProblem(); setProblem('') }}>閉じる</button></div>}
       <main>
-        {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} unsaved={unsaved} saveAgain={saveAgain} open={id => setView({ k: 'trip', id })} create={async () => { if (!await mayDropDraft()) return; setFailed(''); setDraft(null); setView({ k: 'new', initial: undefined }) }} draft={draft && making.includes(JSON.stringify(draft.conditions)) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => setView({ k: 'new', initial: draft ?? undefined })} />}
-        {view.k === 'new' && <ConditionsForm key={JSON.stringify(view.initial?.conditions ?? null).length} initial={view.initial ?? draft ?? undefined} onDraft={setDraft} onStart={req => setView({ k: 'gen', req })} />}
-        {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onFailed={setFailed} onUnsaved={onUnsaved} onCancel={() => setView({ k: 'new', initial: view.req })} />}
-        {view.k === 'trip' && <TripView tripId={view.id} onBack={() => setView({ k: 'trips' })} onRegenerate={async (c, name) => { if (!await mayDropDraft({ name, conditions: c })) return; const t = await getTrip(view.id); setView({ k: 'new', initial: { name, conditions: c, from: t && chosen(t.name, t.conditions) } }) }} />}
-        {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => setView({ k: 'new', initial: draft ?? undefined }) : undefined}
+        {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} unsaved={unsaved} saveAgain={saveAgain} open={id => push({ k: 'trip', id })} create={async () => { if (!await mayDropDraft()) return; setFailed(''); openForm(null) }} draft={draft && isMaking(draft) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => openForm(draft)} />}
+        {view.k === 'new' && <ConditionsForm key={view.form} initial={draft ?? undefined} step={view.step} onStep={k => goStep(view.form, view.step, k)} onDraft={setDraft} onStart={req => push({ k: 'gen', req })} />}
+        {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onFailed={setFailed} onUnsaved={onUnsaved} onCancel={back} />}
+        {view.k === 'trip' && <TripView tripId={view.id} onBack={home} onRegenerate={async (c, name) => { if (!await mayDropDraft({ name, conditions: c })) return; const t = await getTrip(view.id); openForm({ name, conditions: c, withEvents: true, ...(t && { from: chosen(t.name, t.conditions) }) }) }} />}
+        {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => openForm(draft) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}
         {view.k === 'settings' && <Settings />}
-        {view.k === 'records' && <LoadGuard making={making.length > 0} unsaved={unsaved.length > 0}><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records /></Suspense></LoadGuard>}
+        {view.k === 'records' && <LoadGuard making={making.length > 0} unsaved={unsaved.length > 0}><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records sub={view.sub} open={sub => push({ k: 'records', sub })} back={back} /></Suspense></LoadGuard>}
       </main>
       <nav className="tabs no-print">
         {([['trips', '旅行'], ['records', '記録'], ['settings', '設定']] as const).map(([k, l]) =>
-          <button key={k} className={tab === k ? 'on' : ''} onClick={() => (k === view.k || canLeave()) && setView({ k } as View)}>{l}</button>)}
+          <button key={k} className={tab === k ? 'on' : ''} onClick={() => { if (k !== view.k && canLeave()) { if (k === 'trips') home(); else push({ k }) } }}>{l}</button>)}
       </nav>
     </div>
   )
