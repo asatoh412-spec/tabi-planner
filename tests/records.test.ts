@@ -170,3 +170,12 @@ test('次の旅の条件：行った希望を外し、行った名所だけを�
   assert.deepEqual(r.conditions.wishes.map(x => [x.priority, x.text]), [['want', '奥入瀬'], ['auto', '温泉'], ['exclude', 'ねぶた'], ['exclude', '弘前城']])
   assert.deepEqual([r.gone.map(x => x.text), r.out, r.conditions.start, JSON.stringify(c) === was], [['弘前城', 'そば'], ['弘前城'], c.start, true])
 })
+test('次の旅の条件：温泉と、残る希望に含まれる名前は除外に入れない。外した希望の「○○を優先」は残さない', () => {
+  const d: PrefSpots[] = [{ code: 17, name: '石川県', sources: [], spots: [['和倉温泉', '温泉'], ['金沢城', '城・史跡'], ['兼六園', '公園・庭園']].map(([n, cat]) => ({ id: `17:${n}`, name: n, city: '', cat, src: '' })) }]
+  const w = (text: string, placeId: string): Wish => ({ id: text, text, priority: 'must', placeId })
+  const l = log({ items: ['和倉温泉', '金沢城', '兼六園'].map((n, i) => ({ placeId: `p${i}`, kind: 'sight' as const, day: 0, visited: true, spot: `17:${n}` })) })
+  const next = (wishes: Wish[]) => nextTrip(conditions({ wishes, angles: ['バランス', '兼六園を優先', '金沢城 夜の庭を優先'] }), l, d, () => 'n')
+  const r = next([w('兼六園', 'p2'), w('金沢城 夜の庭', 'x'), w('妙立寺', 'y')])
+  assert.deepEqual([r.out, r.conditions.angles], [['兼六園'], ['バランス', '金沢城 夜の庭を優先']])
+  assert.deepEqual(next([w('兼六園', 'p2'), w('金沢城 夜の庭', 'x')]).conditions.angles, ['バランス']) // 必須が1つだけになると、選択肢に出ない
+})

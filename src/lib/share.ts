@@ -10,7 +10,7 @@ export interface ShareOptions {
   day?: number
   /** 場所ごとに Google マップのリンクを付ける */
   links: boolean
-  /** 家を出る・家に着く時刻も入れる。自宅の場所は、どちらでも入れない */
+  /** 家を出る・家に着く時刻も入れる。条件の「自宅」に書いた場所は、どちらでも入れない */
   home: boolean
   /** 頭に付けるひとこと */
   note: string
@@ -24,7 +24,12 @@ export const nameless = (plan: Plan, day?: number) => plan.days.filter((_, i) =>
 
 export function planText(name: string, c: Conditions, plan: Plan, o: ShareOptions): string {
   const last = plan.days.length - 1, out: string[] = []
-  const title = (s: Stop) => knownName(s) ?? `${KIND[s.kind]}（名前は確認中）`
+  const title = (s: Stop) => { const n = knownName(s), kind = s.kind === 'sight' || s.kind === 'other' ? '' : KIND[s.kind]; return s.kind === 'lodging' ? `宿：${n ?? '（名前は確認中）'}` : n ? `${n}${kind && `（${kind}）`}` : `${KIND[s.kind]}（名前は確認中）` }
+  /** 自宅の駅や住所を玄関口にしているときは、その名前を書かない */
+  const flat = (s: string) => s.normalize('NFKC').replace(/\s/g, ''), own = flat(c.home ?? '')
+  const gate = (label: string) => (own && (flat(label).includes(own) || own.includes(flat(label))) ? '出発地' : label)
+  /** 2日目からの出発は、前の日の宿（無ければ最後の所）。計算したときに名前が取れていないと、保存してある名前は使えない */
+  const from = (i: number) => { const d = plan.days[i - 1], s = d.lodging ?? d.stops.at(-1), l = plan.days[i].startPoint.label; return (s && knownName(s)) ?? (l.startsWith('（') ? '前の日の宿' : l) }
   const link = (s: Stop) => (o.links ? [mapLink(s.placeId)] : [])
   /** 調べた便が入っている区間だけ、便の時刻を書く（目安の分数は、前後の時刻で分かる） */
   const ride = (l: Leg | undefined, t: Stop['transitIn']) => (l && t ? [`（${t.depart ? `${t.depart}発→` : ''}${t.arrive}着の便）`] : l?.mode === 'car' ? [`（${LEGMODE.car} ${legMin(l)}）`] : [])
@@ -36,14 +41,14 @@ export function planText(name: string, c: Conditions, plan: Plan, o: ShareOption
     if (o.day !== undefined && i !== o.day) return
     out.push('', `■ ${i + 1}日目 ${fmtDate(d.date)}`)
     if (i === 0 && o.home && c.startBasis === 'home' && c.start) out.push(`${c.start.slice(11, 16)} 家を出る`)
-    out.push(`${showTime(d.startTime, d.startApprox)} ${d.startPoint.label} ${i === 0 ? '着' : '発'}`)
-    d.stops.forEach((s, j) => out.push(...ride(d.legs[j], s.transitIn), `${showTime(s.arrive, s.approx)}–${showTime(s.depart, s.approx)} ${title(s)}${s.kind === 'sight' || s.kind === 'other' ? '' : `（${KIND[s.kind]}）`}`, ...link(s)))
-    if (d.lodging) out.push(...ride(d.lodgingLeg, d.lodging.transitIn), `${showTime(d.lodging.arrive, d.lodging.approx)} 宿：${title(d.lodging)}`, ...link(d.lodging))
+    out.push(`${showTime(d.startTime, d.startApprox)} ${i === 0 ? `${gate(d.startPoint.label)} 着` : `${from(i)} 発`}`)
+    d.stops.forEach((s, j) => out.push(...ride(d.legs[j], s.transitIn), `${showTime(s.arrive, s.approx)}–${showTime(s.depart, s.approx)} ${title(s)}`, ...link(s)))
+    if (d.lodging) out.push(...ride(d.lodgingLeg, d.lodging.transitIn), `${showTime(d.lodging.arrive, d.lodging.approx)} ${title(d.lodging)}`, ...link(d.lodging))
     else if (i < last) out.push('宿：未定')
     if (i === last) {
-      const gate = c.origin?.label ?? '玄関口', arrive = homeArrive(c, d)
-      out.push(...ride(d.returnLeg, d.returnTransit), `${d.returnLeg ? `${showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)} ${gate} 着、${showTime(d.endTime, d.endApprox)} 発` : `${showTime(d.endTime, d.endApprox)} ${gate} 発`}`)
-      if (o.home && arrive) out.push(`${arrive} 家に着く`)
+      const end = c.origin ? gate(c.origin.label) : '玄関口', arrive = homeArrive(c, d)
+      out.push(...ride(d.returnLeg, d.returnTransit), `${d.returnLeg ? `${showTime(fromMin(toMin(d.endTime) - d.slackMinutes), d.returnApprox)} ${end} 着、${showTime(d.endTime, d.endApprox)} 発` : `${showTime(d.endTime, d.endApprox)} ${end} 発`}`)
+      if (o.home && arrive) out.push(`${arrive}${d.endApprox && !c.homeTravelMin ? '頃' : ''} 家に着く`)
     }
   })
   out.push('')

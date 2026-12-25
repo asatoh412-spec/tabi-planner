@@ -139,7 +139,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
           }))
           plans.push(await scheduleAndValidate(s, c2, { ...p, days }))
         }
-        await update(t => ({ ...t, conditions: c2, plans: t.plans.map(x => plans.find(p => p.id === x.id) ?? x) }))
+        await update(t => ({ ...t, conditions: { ...c2, adults: t.conditions.adults /* 計算している間に、ほかのタブで変えた人数を戻さない */ }, plans: t.plans.map(x => plans.find(p => p.id === x.id) ?? x) }))
         return '出発・終了の時刻を変えました'
       })} />
       {trip.events.length > 0 && <details className="box">
@@ -178,7 +178,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
           const date = plan.days[last].date
           const c2 = { ...c, end: `${date}T${c.endBasis === 'home' ? shiftTime(newEnd, travel) : newEnd}` }
           const p2 = await scheduleAndValidate(s, c2, { ...plan, days: plan.days.map((d, i) => (i === last ? { ...d, endTime: newEnd } : d)) })
-          await update(t => ({ ...t, conditions: c2, plans: t.plans.map(x => (x.id === p2.id ? p2 : x)) }))
+          await update(t => ({ ...t, conditions: { ...c2, adults: t.conditions.adults }, plans: t.plans.map(x => (x.id === p2.id ? p2 : x)) }))
           return '早めに帰る予定に変えました'
         })}
         onChange={async (p, did) => {

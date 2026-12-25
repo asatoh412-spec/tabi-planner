@@ -79,7 +79,8 @@ export async function gatherCandidates(s: Settings, c: Conditions, areas: MapAre
   void main
 
   const ex = c.wishes.filter(w => w.priority === 'exclude').map(w => w.text.trim()).filter(Boolean)
-  const keep = [...pool.values()].filter(x => !ex.some(e => x.name.includes(e) || (x.typeLabel ?? '').includes(e)))
+  const wished = new Set(Object.values(wishPlace).map(x => x?.id)) // 必須・できればに書いた場所は、名前が除外の言葉を含んでいても残す
+  const keep = [...pool.values()].filter(x => wished.has(x.id) || !ex.some(e => x.name.includes(e) || (x.typeLabel ?? '').includes(e)))
   return { all: keep, wishPlace }
 }
 

@@ -37,7 +37,7 @@ test('同行者に送る文：全日程。調べた便・宿・玄関口の時�
 })
 test('同行者に送る文：家の時刻を入れても、自宅の駅は入らない。1日だけ・地図のリンク', () => {
   const t = planText('弘前', c, p, o({ home: true }))
-  assert.ok(t.includes('\n07:00 家を出る\n10:15頃') && t.endsWith('12:00頃 発\n15:10 家に着く\n\n「頃」の付いた時刻は目安です。\n場所の情報：Google Maps'), t)
+  assert.ok(t.includes('\n07:00 家を出る\n10:15頃') && t.endsWith('12:00頃 発\n15:10頃 家に着く\n\n「頃」の付いた時刻は目安です。\n場所の情報：Google Maps'), t)
   assert.ok(!t.includes('中野'))
   const one = planText('弘前', c, p, o({ day: 1, links: true, home: true }))
   assert.ok(!one.includes('1日目') && !one.includes('家を出る') && one.includes('朝市（買い物）\nhttps://www.google.com/maps/place/?q=place_id:s3'))
@@ -47,8 +47,15 @@ test('同行者に送る文：名前を取れない場所は、分かるよう�
   const q = plan([day('2027-01-10', [stop('zz', 60, { arrive: '10:00', depart: '11:00', kind: 'meal' })]), day('2027-01-11', [])])
   assert.equal(nameless(q).length, 1); assert.equal(nameless(q, 1).length, 0)
   const t = planText('旅', conditions(), q, o())
-  assert.ok(t.includes('食事（名前は確認中）') && t.includes('宿：未定') && !t.includes('頃」'))
+  assert.ok(t.includes('食事（名前は確認中）\n') && t.includes('宿：未定') && !t.includes('頃」'))
 })
 test('同行者に送る文：日帰りは、日付を1つだけ書く', () => {
   assert.equal(planText('旅', conditions(), plan([day('2026-12-30', [])]), o()).split('\n')[1], '12/30（水）・日帰り')
+})
+test('同行者に送る文：玄関口が自宅の駅なら、名前を書かない。2日目の出発は、前の日の宿の名前にする', () => {
+  const near = { ...c, home: '弘前駅' }, q = plan([p.days[0], { ...p.days[1], startPoint: { ...p.days[1].startPoint, label: '（名称を取得中）' } }]), t = planText('弘前', near, q, o())
+  assert.ok(!t.includes('弘前駅') && t.includes('10:15頃 出発地 着') && t.includes('11:30 出発地 着、12:00頃 発') && t.includes('09:00 城下の宿 発'), t)
+  const r = plan([day('2027-01-10', [], { lodging: stop('nn', 0, { kind: 'lodging', arrive: '17:00' }) }), q.days[1]])
+  const u = planText('弘前', c, r, o())
+  assert.ok(u.includes('17:00 宿：（名前は確認中）') && u.includes('09:00 前の日の宿 発'), u)
 })

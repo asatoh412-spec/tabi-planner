@@ -46,6 +46,11 @@ test('候補：範囲と玄関口の周辺から大きく外れた場所を捨�
   const r = await gatherCandidates(settings, conditions(), [area], new CostMeter(), none)
   assert.deepEqual(r.all.map(x => x.id).sort(), ['in', 'near'])
 })
+test('候補：除外は名前にその言葉を含む所を外すが、必須に書いた場所は残す', async () => {
+  fakeFetch((_u, b) => ({ body: { places: b.textQuery === '温泉会館' ? [raw('must', 1, { displayName: { text: '町の温泉会館' } })] : [raw('spa', 1, { displayName: { text: '町の温泉 総湯' } }), raw('in', 2)] } }))
+  const r = await gatherCandidates(settings, conditions({ wishes: [{ id: 'w', priority: 'must', text: '温泉会館' }, { id: 'x', priority: 'exclude', text: '町の温泉' }] }), [area], new CostMeter(), none)
+  assert.deepEqual(r.all.map(x => x.id).sort(), ['in', 'must'])
+})
 test('宿の候補は8km以内', async () => {
   fakeFetch(() => ({ body: { places: [raw('h9', 9), raw('h7', 7)] } }))
   assert.deepEqual((await lodgingCandidates(settings, conditions(), at(0), undefined, new CostMeter())).map(x => x.id), ['h7'])

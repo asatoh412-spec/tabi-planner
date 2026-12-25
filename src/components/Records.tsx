@@ -251,7 +251,7 @@ function TripItem({ x, data, onChange }: { x: TripLogItem & { stop: Stop }; data
   const live = useLive(x.placeId)
   return <li>
     <label className="check"><input type="checkbox" checked={x.visited} onChange={e => onChange({ visited: e.target.checked })} />
-      <span><b>{live?.name ?? x.stop.official?.name ?? wordOf(x.placeId) ?? listName(x.spot, data) ?? '（名前を取得中）'}</b> <small className="note">{x.kind === 'lodging' ? '宿' : ''}</small></span></label>
+      <span><b>{live?.name ?? x.stop.official?.name ?? wordOf(x.placeId) ?? (x.kind === 'sight' ? listName(x.spot, data) : undefined) ?? '（名前を取得中）'}</b> <small className="note">{x.kind === 'lodging' ? '宿' : ''}</small></span></label>
     {x.visited && <input className="memo-in" value={x.memo ?? ''} onChange={e => onChange({ memo: e.target.value })} placeholder="メモ（任意）" />}
   </li>
 }

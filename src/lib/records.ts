@@ -215,12 +215,17 @@ export function listName(spot: string | null | undefined, data: PrefSpots[]): st
 /**
  * 行った旅の条件から、次の旅の条件を作る。行った所を必須・できればに書いてあれば外し、名所リストにある所は、また選ばれないように「除外」に入れる。
  * 除外に書くのは名所リストの名前だけ（Google の名前は保存しない。食事や宿は、名前が名所を含んでいるだけのことがあるので入れない）。
+ * 除外は「名前にその言葉を含む所」を全部外すので、残る希望に含まれる名前と、温泉（1か所行っただけで、その温泉地の全部が外れる）は入れない。
+ * 作り分けの「○○を優先」は、○○が希望から外れたら一緒に外す（条件の画面に出ないまま残り、案が増えて費用がかかるため）。
  * gone は外した希望、out は除外に入れる名前
  */
 export function nextTrip(c: Conditions, log: TripLog, data: PrefSpots[], id: () => string): { conditions: Conditions; gone: Wish[]; out: string[] } {
   const went = log.items.filter(i => i.visited), same = (a: string, b: string) => norm(a) === norm(b)
   const gone = c.wishes.filter(w => (w.priority === 'must' || w.priority === 'want') && !!w.placeId && went.some(i => i.placeId === w.placeId))
   const left = c.wishes.filter(w => !gone.includes(w))
-  const out = [...new Set(went.filter(i => i.kind === 'sight').map(i => listName(i.spot, data)).filter(n => n !== undefined))].filter(n => !left.some(w => same(w.text, n)))
-  return { conditions: { ...c, wishes: [...left, ...out.map((text): Wish => ({ id: id(), priority: 'exclude', text }))] }, gone, out }
+  const spa = (i: TripLogItem) => data.some(p => p.spots.some(s => s.id === i.spot && s.cat === '温泉'))
+  const out = [...new Set(went.filter(i => i.kind === 'sight' && !spa(i)).map(i => listName(i.spot, data)).filter(n => n !== undefined))]
+    .filter(n => !left.some(w => same(w.text, n) || ((w.priority === 'must' || w.priority === 'want') && norm(w.text).includes(norm(n)))))
+  const musts = left.filter(w => w.priority === 'must'), angles = c.angles.filter(a => !a.endsWith('を優先') || (musts.length >= 2 && musts.some(m => a === `${m.text}を優先`)))
+  return { conditions: { ...c, angles, wishes: [...left, ...out.map((text): Wish => ({ id: id(), priority: 'exclude', text }))] }, gone, out }
 }

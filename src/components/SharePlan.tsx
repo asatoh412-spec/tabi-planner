@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { fetchLive, peek } from '../lib/live'
 import { nameless, planText } from '../lib/share'
 import { jst } from '../lib/time'
@@ -18,19 +19,24 @@ export default function SharePlan({ trip, plan, di, today, busy, onClose }: { tr
   // まだ開いていない日の場所の名前も取る（印刷と同じ。取ってあるものは取り直さない）
   useEffect(() => {
     let off = false
-    setNow(jst(new Date().toISOString())); setMsg('')
     if (ids.split(',').every(id => !id || peek(id))) { setReady(true); return }
     setReady(false)
     Promise.all(ids.split(',').map(fetchLive)).then(() => { if (!off) setReady(true) })
     return () => { off = true }
   }, [ids])
-  const text = planText(trip.name, trip.conditions, plan, { day, links, home, note, now }), missing = nameless(plan, day).length
+  // 中身を変えたら、「コピーしました」は消す（写したのは前の文）。予定を直したら、「○○時点」も新しくする
+  useEffect(() => { setMsg('') }, [plan, trip, day, links, home, note])
+  useEffect(() => { setNow(jst(new Date().toISOString())) }, [plan, trip])
+  /** 渡すときの文。「○○時点」は、欄を開いたときでなく、渡すときの時刻にする */
+  const textAt = (now: string) => planText(trip.name, trip.conditions, plan, { day, links, home, note, now })
+  const fresh = () => { const t = jst(new Date().toISOString()); flushSync(() => setNow(t)); return textAt(t) }
+  const text = textAt(now), late = plan.issues.filter(x => (x.kind === 'over_time' || x.kind === 'closed') && (day === undefined || x.dayIndex === day)).length, missing = nameless(plan, day).length
   const pre = useRef<HTMLPreElement>(null)
   async function send() {
-    try { await navigator.share({ text }); setMsg('') } catch (e) { if ((e as Error).name !== 'AbortError') setMsg('共有の画面を開けませんでした。「文をコピー」で写して、送る画面に貼り付けてください') }
+    try { await navigator.share({ text: fresh() }); setMsg('') } catch (e) { if ((e as Error).name !== 'AbortError') setMsg('共有の画面を開けませんでした。「文をコピー」で写して、送る画面に貼り付けてください') }
   }
   async function copy() {
-    try { await navigator.clipboard.writeText(text); setMsg('コピーしました。送る画面に貼り付けてください') } catch {
+    try { await navigator.clipboard.writeText(fresh()); setMsg('コピーしました。送る画面に貼り付けてください') } catch {
       const s = getSelection(); if (s && pre.current) s.selectAllChildren(pre.current)
       setMsg('コピーできませんでした。下の文を選んであるので、そのまま写してください')
     }
@@ -46,13 +52,14 @@ export default function SharePlan({ trip, plan, di, today, busy, onClose }: { tr
     <label className="check"><input type="checkbox" checked={links} onChange={e => setLinks(e.target.checked)} />場所ごとに地図のリンクを付ける</label>
     {usesHome && <label className="check"><input type="checkbox" checked={home} onChange={e => setHome(e.target.checked)} />家を出る・家に着く時刻も入れる</label>}
     {!ready ? <p className="busy" role="status">場所の名前を取っています…</p> : missing > 0 && <p className="err" role="status">名前を取れない場所が{missing}か所あります（圏外など）。つながる所で開き直すと、名前が入ります。</p>}
+    {late > 0 && <p className="err" role="status">時間に間に合わない・開いていない所が{late}件残っている予定です。送る前に、上の「確認が必要な点」を見てください。</p>}
     <div className="row wrap">
       {'share' in navigator && <button className="primary" disabled={busy || !ready} onClick={send}>送る相手を選ぶ</button>}
       <button className={'share' in navigator ? '' : 'primary'} disabled={busy || !ready} onClick={copy}>文をコピー</button>
       <button className="ghost" onClick={onClose}>閉じる</button>
     </div>
     {msg && <p className="note" role="status">{msg}</p>}
-    <p className="note">この文が送られます。自宅の場所は入りません。</p>
+    <p className="note">この文のまま送られます。条件の「自宅」に書いた場所は入れていません。</p>
     <pre className="share-text" ref={pre}>{text}</pre>
   </div>
 }
