@@ -21,10 +21,10 @@ export function kindOf(x: Pick<Candidate, 'type' | 'typeLabel'>): StopKind {
 }
 
 /**
- * その日の予定に1か所足す。入れる所は、営業時間に合い（食事なら食事どきで）、遠回りが一番短い所。from は、もう済んだ所の数（それより前には入れない）。
+ * その日の予定に1か所足す。入れる所は、営業時間に合い（食事なら食事どきで）、遠回りが一番短い所。旅の当日は、from にもう済んだ所の数（それより前には入れない）、now にいまの時刻。
  * 時刻は、呼び出した側が計算し直す
  */
-export function addStop(c: Conditions, plan: Plan, di: number, x: Candidate, id: string, from = 0): { plan: Plan; after: string } {
+export function addStop(c: Conditions, plan: Plan, di: number, x: Candidate, id: string, from = 0, now = 0): { plan: Plan; after: string } {
   const day = plan.days[di], kind = kindOf(x), stayMin = STAY[kind]
   const end = di === plan.days.length - 1 ? c.origin?.coord : day.lodging && coordOf(day.lodging)
   const points: (LatLng | null | undefined)[] = [day.startPoint, ...day.stops.map(coordOf), end]
@@ -32,7 +32,7 @@ export function addStop(c: Conditions, plan: Plan, di: number, x: Candidate, id:
     const i = from + k // stops[i] の前に入れる
     const a = points.slice(0, i + 1).reverse().find(p => p) ?? day.startPoint, b = points.slice(i + 1).find(p => p)
     const extra = distanceKm(a, x.location) + (b ? distanceKm(x.location, b) - distanceKm(a, b) : 0)
-    const at = toMin((i ? day.stops[i - 1].depart : undefined) ?? day.startTime) + 15 // 移動の分は、入れてみるまで分からないので、おおよそ
+    const at = Math.max(toMin((i ? day.stops[i - 1].depart : undefined) ?? day.startTime), now) + 15 // 移動の分は、入れてみるまで分からないので、おおよそ
     const closed = !checkOpen(x.periods, dow(day.date), at, at + stayMin).ok
     const offMeal = kind === 'meal' && !((at >= 10 * 60 + 45 && at <= 13 * 60 + 45) || (at >= 17 * 60 && at <= 20 * 60))
     return { i, extra, bad: (closed ? 2 : 0) + (offMeal ? 1 : 0) }

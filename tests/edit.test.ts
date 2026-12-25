@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { addStop, canUndo, kindOf, undoOf, undone } from '../src/lib/edit'
 import { CostMeter, regenerateDay } from '../src/lib/generate'
 import { scheduleAndValidate } from '../src/lib/schedule'
+import { doneStops, forecast, left, remakeToday, skipped, startFromNow } from '../src/lib/today'
 import type { MapArea, Trip } from '../src/types'
 import { at, conditions, day, fakeFetch, place, plan, settings, stop, toolReply } from './helpers'
 
@@ -70,17 +71,37 @@ test('1日の作り直し：雨の日用と伝え、もう行った所は順番�
   const raw = (id: string, km: number) => ({ id, displayName: { text: `場所${id}` }, location: { latitude: at(km).lat, longitude: 140 } })
   for (const [id, km] of [['r1', 1], ['r2', 1.2], ['r3', 1.4]] as const) place(id, km)
   const go = async (how?: Parameters<typeof regenerateDay>[7]) => {
-    const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [{ id: 'in', stayMin: 60, kind: 'sight' }, { id: 'r2', stayMin: 15, kind: 'sight' }] }] }) : u.includes('places') ? { body: { places: b.includedType ? [] : [raw('in', 1.1)] } } : null)
+    const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [{ id: 'in', stayMin: 60, kind: 'sight' }, { id: 'r2', stayMin: 15, kind: 'sight' }, { id: 'r3', stayMin: 60, kind: 'sight' }] }] }) : u.includes('places') ? { body: { places: b.includedType ? [] : [raw('in', 1.1)] } } : null)
     const p = plan([day('2027-02-06', [stop('r1', 40), stop('r2', 50), stop('r3')], { rainPlan: '美術館へ' })])
     const r = await regenerateDay(settings, tripOf(p), p, 0, [area], new CostMeter(), () => {}, how)
     const ask = String((calls.find(x => x.url.includes('anthropic'))!.body.messages as { content: string }[])[0].content)
     return { stops: r.days[0].stops.map(s => `${s.placeId}:${s.stayMin}`).join(), ask, paid: ['anthropic', 'places'].map(k => calls.filter(x => x.url.includes(k)).length) }
   }
-  const plain = await go(), rain = await go({ rain: true, done: { ids: ['s-r1', 's-r2'], now: '11:30' } })
-  assert.equal(plain.stops, 'in:60,r2:15')
+  const plain = await go(), rain = await go({ rain: true, done: { ids: ['s-r1', 's-r2'], skip: ['s-r3'], now: '11:30' } })
+  assert.equal(plain.stops, 'in:60,r2:15,r3:60')
   assert.equal(rain.stops, 'r1:40,r2:50,in:60')
   assert.match(rain.ask, /この日は雨[^\n]*美術館へ/)
-  assert.match(rain.ask, /いま11:30。もう行った所：id=r1、id=r2/)
+  assert.match(rain.ask, /いま11:30。[^\n]*もう行った所：id=r1、id=r2/)
   assert.doesNotMatch(plain.ask, /この日は雨|もう行った所/)
   assert.deepEqual(rain.paid, plain.paid)
+})
+test('旅の当日：足した・作り直した所がもう過ぎた時刻に入ったら、最後に行った所をいま出たものとする。飛ばした所は作り直しに渡す', async () => {
+  fakeFetch(); place('ta', 1); place('tb', 2); place('tn', 3); place('th', 4)
+  const c = conditions(), lodging = stop('th', 0, { kind: 'lodging' }), rest = day('2027-02-07', [])
+  const p = await scheduleAndValidate(settings, c, plan([day('2027-02-06', [stop('ta'), stop('tb')], { lodging }), rest]))
+  const q = await scheduleAndValidate(settings, c, { ...p, days: [{ ...p.days[0], stops: [...p.days[0].stops, stop('tn')] }, p.days[1]] })
+  const now = 15 * 60 // 予定は昼前に済み、宿にいる
+  assert.deepEqual(doneStops(forecast(q, 0, now, null)), ['s-ta', 's-tb', 's-tn']) // 印が無ければ、足した所まで行ったことになってしまう
+  const m = startFromNow({ plan: p, mark: null }, q, 0, now, null), f = forecast(q, 0, now, m)
+  assert.deepEqual([m?.id, m?.at, f.next?.id, f.next!.arrive > now], ['s-tb', '15:00', 's-tn', true])
+  // これからの時刻に入った・新しい所が無いときは、印を変えない
+  assert.equal(startFromNow({ plan: p, mark: null }, q, 0, 9 * 60 + 30, null), null)
+  assert.equal(startFromNow({ plan: q, mark: null }, p, 0, now, null), null)
+  // 飛ばすと決めた所
+  const s = skipped(p, 0, 's-tb', left(p, 0, 's-ta', 10 * 60 + 20, null))
+  assert.deepEqual(remakeToday(p, 0, 10 * 60 + 30, s), { ids: ['s-ta'], skip: ['s-tb'], now: '10:30' })
+  assert.equal(remakeToday(p, 0, 8 * 60, null)?.ids.length, undefined)
+  // 足す所は、いまより後の営業時間で決める
+  assert.equal(addStop(c, p, 0, place('tx', 0.5, hours(9, 12)), 'n').after, '駅')
+  assert.equal(addStop(c, p, 0, place('tx', 4, hours(16, 18)), 'n', 1, 15 * 60 + 50).after, '場所tb')
 })

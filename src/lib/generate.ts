@@ -321,8 +321,8 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
   }
 }
 
-/** 作り直しの注文。rain は雨の日用。done は、旅の当日に、もう行った所（いまいる所も）の id と、いまの時刻 */
-export interface Remake { rain?: boolean; done?: { ids: string[]; now: string } }
+/** 作り直しの注文。rain は雨の日用。done は、旅の当日に、もう行った所（いまいる所も）と、飛ばすと決めた所の id と、いまの時刻 */
+export interface Remake { rain?: boolean; done?: { ids: string[]; skip: string[]; now: string } }
 
 /** 指定した1日だけ作り直す（固定した立ち寄り先と、もう行った所は残す） */
 export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayIndex: number, areas: MapArea[], meter: CostMeter, progress: Progress, { rain, done }: Remake = {}): Promise<Plan> {
@@ -331,11 +331,14 @@ export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayInde
   const day = { ...plan.days[dayIndex] }
   if (dayIndex > 0 && toMin(day.startTime) < toMin(dayStart(c))) day.startTime = dayStart(c) // 帰りに合わせて早めてあっても、作り直しはいつもの時刻から
   const others = new Set(plan.days.filter((_, i) => i !== dayIndex).flatMap(d => d.stops.map(x => x.placeId)))
+  const skipped = day.stops.filter(x => done?.skip.includes(x.id))
+  skipped.forEach(x => others.add(x.placeId))
+  day.stops = day.stops.filter(x => !skipped.includes(x))
   const visited = day.stops.filter(x => done?.ids.includes(x.id))
   const pinned = day.stops.filter(x => x.pinned || visited.includes(x))
   pinned.forEach(p => { const l = peek(p.placeId); if (l && !pool.all.some(x => x.id === l.id)) pool.all.push(l) })
   const cands = pool.all.filter(x => !others.has(x.id))
-  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。${visited.length ? `\nいま${done!.now}。もう行った所：${visited.map(p => `id=${p.placeId}`).join('、')}（この順番のまま最初に置き、そのあとに、いまから回る分を続ける）` : ''}${rain ? `\nこの日は雨。屋内で過ごせる所（美術館・博物館・市場・屋内の施設・温泉・カフェなど）を中心に選び、歩く距離と屋外にいる時間を短くする。必須と固定は、屋外でも外さない。${day.rainPlan ? `前に考えた雨の日の案：${day.rainPlan}` : ''}` : ''}\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
+  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。${done ? `\nいま${done.now}。これより前の時刻に回る所は入れない。` : ''}${visited.length ? `もう行った所：${visited.map(p => `id=${p.placeId}`).join('、')}（この順番のまま最初に置き、そのあとに、いまから回る分を続ける）` : ''}${rain ? `\nこの日は雨。屋内で過ごせる所（美術館・博物館・市場・屋内の施設・温泉・カフェなど）を中心に選び、歩く距離と屋外にいる時間を短くする。必須と固定は、屋外でも外さない。${day.rainPlan ? `前に考えた雨の日の案：${day.rainPlan}` : ''}` : ''}\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
   progress(`${dayIndex + 1}日目を作り直しています`)
   const res = await claudeJSON<Draft>(s, SYSTEM, prompt, { tool: DRAFT_TOOL, maxTokens: 16000 })
   meter.add(res.usage)

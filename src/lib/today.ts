@@ -194,6 +194,27 @@ export function followEdit(before: Day, after: Day, m: Mark): Mark | null {
   return was.every(id => id === m.id || is.includes(id)) && is.slice(0, k).every((id, i) => id === was[i]) ? { ...m, id: was[k - 1] ?? START, since: undefined } : null
 }
 
+/** もう行った所（いまいる所も。飛ばした所と宿は含まない） */
+export const doneStops = (f: Forecast): string[] => f.rows.filter(r => r.stop && r.stop.kind !== 'lodging' && !r.skipped && (r.past || r.id === f.here)).map(r => r.id)
+
+/** 旅の当日に1日を作り直すときの注文。もう行った所は残し、飛ばすと決めた所は入れない */
+export function remakeToday(plan: Plan, di: number, now: number, m: Mark | null) {
+  const f = forecast(plan, di, now, m), ids = doneStops(f), skip = f.rows.filter(r => r.skipped).map(r => r.id)
+  return ids.length || skip.length ? { ids, skip, now: fromMin(now) } : undefined
+}
+
+/**
+ * 旅の当日に、足した・作り直した所が、もう過ぎた時刻に入ったとき、行ったものとして扱わないための印。最後に行った所を、いま出たものとする。
+ * 過ぎた時刻に入っていなければ、いまの印のまま。was は手直しの前の予定とその印
+ */
+export function startFromNow(was: { plan: Plan; mark: Mark | null }, plan: Plan, di: number, now: number, m: Mark | null): Mark | null {
+  const old = new Set(was.plan.days[di].stops.map(s => s.id)), day = plan.days[di]
+  if (day.stops.every(s => old.has(s.id))) return m
+  const done = doneStops(forecast(was.plan, di, now, was.mark))
+  const early = forecast(plan, di, now, m).rows.some(r => r.stop && r.stop.kind !== 'lodging' && !r.skipped && !done.includes(r.id) && (r.past || r.arrive <= now))
+  return early ? left(plan, di, day.stops.filter(s => done.includes(s.id)).at(-1)?.id ?? START, now, m) : m
+}
+
 const KEY = 'tabi-today'
 const isTime = (x: unknown) => x === undefined || (typeof x === 'string' && /^\d\d:\d\d$/.test(x))
 export function loadMark(): Mark | null {
