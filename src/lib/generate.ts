@@ -2,7 +2,7 @@ import { claudeJSON, gsiGeocode, placesCandidates, rakutenVacant, type Candidate
 import { newId } from '../db'
 import type { Conditions, Day, EventInfo, HotelCandidate, Issue, LatLng, MapArea, OfficialInfo, Plan, Settings, Stop, StopKind, Trip } from '../types'
 import { peek, remember } from './live'
-import { CHECKIN_BY, PACE_LIMITS, apiCount, coordOf, dropStaleTransit, isNoteOnly, nameOf, scheduleAndValidate } from './schedule'
+import { CHECKIN_BY, PACE_LIMITS, apiCount, coordOf, dropStaleTransit, isNoteOnly, nameOf, scheduleAndValidate, dayStart } from './schedule'
 import { MAX_DAYS, addDays, daysBetween, dow, shiftTime, toMin, today } from './time'
 import { distanceKm, ensureHomeTravel, ensureOrigin, validCoord } from './geo'
 
@@ -196,8 +196,12 @@ function describeCandidates(pool: Candidate[], dates: string[]) {
 /** 着くのが宿に入りたい時刻より後の日（最終日は除く）。回る時間が無いので、立ち寄り先を入れさせない */
 const arrivesLate = (c: Conditions, d: Day) => !!c.end && d.date < c.end.slice(0, 10) && toMin(d.startTime) >= Math.min(toMin(d.endTime), toMin(CHECKIN_BY))
 
-/** その日の時間の伝え方。遅く着く日に「21:30〜19:30」のような時間帯を渡さない */
-const dayText = (c: Conditions, d: Day, pinned = false) => (!arrivesLate(c, d) ? `${d.date} ${d.startTime}〜${d.endTime}`
+/** 帰る日の朝早く玄関口を出るので、回る時間が無い日（日帰りは除く） */
+const leavesEarly = (c: Conditions, d: Day) => !!c.start && !!c.end && d.date === c.end.slice(0, 10) && d.date > c.start.slice(0, 10) && toMin(d.endTime) - toMin(dayStart(c)) < 60
+
+/** その日の時間の伝え方。遅く着く日や朝早く帰る日に「21:30〜19:30」のような時間帯を渡さない */
+const dayText = (c: Conditions, d: Day, pinned = false) => (leavesEarly(c, d) ? `${d.date} ${d.endTime}に玄関口を出る（${pinned ? '宿から玄関口へ行くだけの日。stops は固定した場所だけにする' : '宿から玄関口へ行くだけの日。stops は空にする'}）`
+  : !arrivesLate(c, d) ? `${d.date} ${d.startTime}〜${d.endTime}`
   : `${d.date} ${d.startTime}着（${pinned ? '宿へ行くだけの日。stops は固定した場所だけにする' : '宿へ行くだけの日。stops は空にする'}）`)
 
 function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, angle: string, areas: MapArea[]) {
@@ -245,7 +249,7 @@ export function buildDaySkeletons(c: Conditions, areas: MapArea[], travel: { min
   const origin = c.origin ? { ...c.origin.coord, label: c.origin.label, fetchedAt: c.origin.fetchedAt } : { ...area.center, label: `${area.name}（範囲の中心）` }
   return dates.map((date, i) => ({
     date,
-    startTime: i === 0 && c.start ? shiftTime(c.start.slice(11, 16), c.startBasis === 'home' ? travel?.minutes ?? 0 : 0) : relaxed ? '10:00' : '09:00',
+    startTime: i === 0 && c.start ? shiftTime(c.start.slice(11, 16), c.startBasis === 'home' ? travel?.minutes ?? 0 : 0) : dayStart(c),
     endTime: i === dates.length - 1 && c.end ? shiftTime(c.end.slice(11, 16), c.endBasis === 'home' ? -(travel?.minutes ?? 0) : 0) : relaxed ? '18:00' : '19:30',
     startApprox: i === 0 && !!c.start && c.startBasis === 'home' && (!travel || travel.estimated),
     endApprox: i === dates.length - 1 && !!c.end && c.endBasis === 'home' && (!travel || travel.estimated),
@@ -321,7 +325,8 @@ export async function generatePlan(s: Settings, c: Conditions, areas: MapArea[],
 export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayIndex: number, areas: MapArea[], meter: CostMeter, progress: Progress): Promise<Plan> {
   const c = trip.conditions
   const pool = await gatherCandidates(s, c, areas, meter, progress)
-  const day = plan.days[dayIndex]
+  const day = { ...plan.days[dayIndex] }
+  if (dayIndex > 0 && toMin(day.startTime) < toMin(dayStart(c))) day.startTime = dayStart(c) // 帰りに合わせて早めてあっても、作り直しはいつもの時刻から
   const others = new Set(plan.days.filter((_, i) => i !== dayIndex).flatMap(d => d.stops.map(x => x.placeId)))
   const pinned = day.stops.filter(x => x.pinned)
   pinned.forEach(p => { const l = peek(p.placeId); if (l && !pool.all.some(x => x.id === l.id)) pool.all.push(l) })

@@ -15,6 +15,11 @@ export const PACE_LIMITS: Record<Pace, { stops: number; walkKm: number; label: s
 /** 宿に着きたい時刻の上限（その日の終了予定とは別。夕食を宿でとる想定も含め19時） */
 export const CHECKIN_BY = '19:00'
 
+/** 2日目以降に宿を出る、いつもの時刻 */
+export const dayStart = (c: Conditions) => (c.pace === 'relaxed' ? '10:00' : '09:00')
+/** 帰る日に宿を早く出るのは、この時刻まで（玄関口を出るのがもっと早い日は、その1時間前まで）。それでも間に合わないのは宿が遠すぎるので、指摘に任せる */
+const EARLIEST = '07:00'
+
 /** 最終日の帰りの区間（最後の立ち寄り先→玄関口）の便に間に合わないときの印（missed の stopId に使う） */
 const RETURN_ID = '__return__'
 
@@ -201,6 +206,19 @@ export function dropStaleTransit(before: Day[], after: Day[], i: number): Day {
   }
 }
 
+/**
+ * 最終日に宿を出る時刻。いつもの時刻では帰りに間に合わず、間に立ち寄り先も無いときだけ、玄関口に30分前に着くように早める（調べた便があれば、その発車に間に合うように）。
+ * 立ち寄り先がある日は、減らすか早く出るかを使う人が決めることなので変えない。変えなくてよければ null
+ */
+function earlyStart(day: Day & { missed: unknown[] }, c: Conditions): string | null {
+  const leg = day.returnLeg
+  if (!leg || day.stops.length || (day.slackMinutes >= 15 && !day.missed.length)) return null
+  const end = toMin(day.endTime), tin = leg.mode === 'train' ? day.returnTransit : undefined
+  const want = tin ? (tin.depart ? toMin(tin.depart) : toMin(tin.arrive) - leg.minutes) : end - 30 - leg.minutes
+  const t = Math.max(Math.floor(want / 5) * 5, Math.min(toMin(EARLIEST), end - 60), 0)
+  return t < toMin(dayStart(c)) ? fromMin(t) : null
+}
+
 /** 知らせるだけで、組み直し（Claude の呼び出し）には回さない指摘。重複と経路なしは後から足した検査なので、作成の費用を増やさない */
 export const isNoteOnly = (x: Issue) => x.kind === 'other' && (x.text.endsWith('」が重複') || x.text.includes('への経路が見つからない'))
 
@@ -217,7 +235,12 @@ export async function scheduleAndValidate(s: Settings, c: Conditions, plan: Plan
       const p = last && coordOf(last)
       if (p) d.startPoint = { lat: p.lat, lng: p.lng, label: nameOf(last!), fetchedAt: last!.official?.coord ? undefined : new Date().toISOString() }
     }
-    const { missed: m, ...day } = await scheduleDay(s, c, d, i === plan.days.length - 1)
+    const isLast = i === plan.days.length - 1
+    if (isLast && i > 0 && toMin(d.startTime) < toMin(dayStart(c))) d.startTime = dayStart(c) // 前に早めた分は、毎回いつもの時刻から決め直す
+    let r = await scheduleDay(s, c, d, isLast)
+    const early = isLast && i > 0 ? earlyStart(r, c) : null
+    if (early) r = await scheduleDay(s, c, { ...d, startTime: early }, isLast) // 同じ区間なので、経路は取り直さない
+    const { missed: m, ...day } = r
     m.forEach(x => missed.push({ dayIndex: i, ...x }))
     days.push(day)
   }

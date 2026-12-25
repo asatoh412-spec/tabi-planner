@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dropStaleTransit, homeArrive, legMin, scheduleAndValidate, showsLeg } from '../src/lib/schedule'
-import { conditions, day, fakeFetch, place, plan, settings, stop } from './helpers'
+import { at, conditions, day, fakeFetch, place, plan, settings, stop } from './helpers'
 
 const texts = (p: { issues: { text: string }[] }) => p.issues.map(x => x.text).join('\n')
 
@@ -118,4 +118,26 @@ test('調べた便の時刻：前後の場所が変わった区間だけ捨て�
   assert.deepEqual(kept([{ ...before[0], stops: [s('a'), s('x'), s('c')] }, before[1]]), ['a--h', 'de>'])
   assert.deepEqual(kept([{ ...before[0], lodging: lodging('k') }, before[1]]), ['abc-', '-e>'])
   assert.deepEqual(kept([before[0], { ...before[1], stops: [s('d')] }]), ['abch', 'd'])
+})
+test('最終日に立ち寄り先が無く、9時に出ると帰りに間に合わないときだけ、宿を早く出る（経路は取り直さない）', async () => {
+  const run = async (endTime: string, stops: ReturnType<typeof stop>[], last: object = {}, days = 2) => {
+    const calls = fakeFetch(); place('m', 700); place('lh', 720); place('c', 701)
+    const c = conditions({ origin: { label: '駅', coord: at(700) } })
+    const first = day('2027-02-06', [stop('m')], { lodging: stop('lh', 0, { kind: 'lodging' }) }), end = day('2027-02-07', stops, { endTime, ...last })
+    const p = await scheduleAndValidate(settings, c, plan(days === 2 ? [first, end] : [{ ...end, startPoint: { ...at(720), label: '駅' } }]))
+    const d = p.days.at(-1)!
+    return { r: [d.startTime, d.slackMinutes], p, c, routes: calls.length }
+  }
+  const usual = await run('17:00', [])
+  assert.deepEqual(usual.r, ['09:00', 418]) // 20km＝公共交通の目安62分
+  const early = await run('09:40', [])
+  assert.deepEqual([early.r, early.routes], [['08:05', 33], 0]) // 同じ区間なので、経路の取得は0
+  assert.deepEqual((await run('10:20', [])).r, ['09:00', 18]) // 間に合うなら変えない
+  assert.deepEqual((await run('07:40', [])).r, ['06:40', -2]) // 早めるのは、玄関口を出る1時間前か7時まで
+  assert.deepEqual((await run('09:40', [stop('c')])).r[0], '09:00') // 立ち寄り先がある日は変えない
+  assert.deepEqual((await run('09:40', [], {}, 1)).r[0], '09:00') // 日帰りの始まりは、使う人が決めた時刻
+  assert.deepEqual((await run('10:00', [], { returnTransit: { depart: '08:20', arrive: '09:30' } })).r, ['08:20', 30]) // 調べた便に間に合わせる
+  // 帰りの時刻を遅くし直したら、いつもの時刻に戻る
+  const again = await scheduleAndValidate(settings, early.c, { ...early.p, days: early.p.days.map((d, i) => (i ? { ...d, endTime: '17:00' } : d)) })
+  assert.equal(again.days[1].startTime, '09:00')
 })

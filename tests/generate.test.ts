@@ -221,7 +221,9 @@ test('組み直しの判定：立ち寄り先の無い最終日の遅れと、�
   }
   // 1日目に問題は無く、2日目（立ち寄り先なし）が帰りの時刻に間に合わないだけ
   const last = [[s('r3', 240), s('r4', 180)], []]
-  assert.deepEqual(await run('2027-02-06T10:00', '2027-02-07T09:40', 500, last, last, 520), [2, ['2日目：終了予定09:40を22分遅い']])
+  assert.deepEqual(await run('2027-02-06T10:00', '2027-02-07T07:40', 500, last, last, 520), [2, ['2日目：終了予定07:40を2分遅い']])
+  // 宿を早く出れば間に合うなら、組み直さない
+  assert.deepEqual(await run('2027-02-06T10:00', '2027-02-07T09:40', 500, last, last, 520), [1, []])
   // 夜に着く1日目に、立ち寄り先を入れてしまった
   const ok = [s('r1', 240), s('r2', 180)]
   assert.equal((await run('2027-02-06T21:30', '2027-02-07T17:00', 500, [[s('r5', 60)], ok], [[], ok], 501))[0], 2)
@@ -238,4 +240,17 @@ test('夜に着く日だけを作り直すときも、宿へ行くだけの日�
   assert.equal(await ask([]), '2027-02-06 21:30着（宿へ行くだけの日。stops は空にする）')
   assert.equal(await ask([stop('pin', 60, { pinned: true })]), '2027-02-06 21:30着（宿へ行くだけの日。stops は固定した場所だけにする）')
   assert.equal(await ask([], 1), '2027-02-07 09:00〜17:00')
+})
+test('朝早く帰る最終日：宿から玄関口へ行くだけの日と伝え、宿を早く出て間に合わせ、組み直し（費用）をしない', async () => {
+  const run = async (end: string, pace?: 'relaxed') => {
+    const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: '2027-02-06', stops: [{ id: 'e1', stayMin: 240, kind: 'sight' }, { id: 'e2', stayMin: 180, kind: 'sight' }] }, { date: '2027-02-07', stops: [] }] })
+      : b.includedType ? { body: { places: [raw('eh', 602)] } } : null)
+    const p = await generatePlan({ ...settings, maxRepair: 3 }, conditions({ start: '2027-02-06T10:00', end: `2027-02-07T${end}`, pace: pace ?? null, origin: { label: '駅', coord: at(600) } }), [area], { all: [place('e1', 601), place('e2', 601.2)], wishPlace: {} }, 'バランス', new CostMeter(), none)
+    const claude = calls.filter(x => x.url.includes('anthropic'))
+    return [claude.length, p.days[1].startTime, p.issues.filter(x => x.kind !== 'idle').length, JSON.stringify(claude[0].body).match(/、2027-02-07 ([^\\]*)/)![1]]
+  }
+  place('eh', 602)
+  assert.deepEqual(await run('08:10'), [1, '07:15', 0, '08:10に玄関口を出る（宿から玄関口へ行くだけの日。stops は空にする）'])
+  assert.deepEqual((await run('10:20', 'relaxed')).slice(0, 3), [1, '09:25', 0])
+  assert.equal((await run('10:00'))[3], '09:00〜10:00') // 1時間あれば、今までどおり伝える
 })
