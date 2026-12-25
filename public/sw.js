@@ -1,10 +1,25 @@
 // 旅行プランナーの Service Worker（アプリとしてホーム画面に置くため）
 // 以前の版で起きた「古い版が表示され続ける」問題を繰り返さないよう、次のようにしている：
-// - ページ（HTML）と version.json は毎回ネットから取る。取れないとき（オフライン）だけ控えを出す
+// - ページ（HTML）と version.json は毎回ネットから取る。取れないとき（オフライン）と、電波が弱くて返事が来ないときだけ控えを出す
 // - /assets/ の中のファイルは名前に版の印が入っていて中身が変わらないので、控えを使ってよい
 // - 新しい版の sw.js が来たら、待たずに入れ替わる
 // キーや旅行・記録は IndexedDB にあり、ここでは一切触らない。
 const CACHE = 'tabi-v2'
+/** 控えがあるとき、ページの返事を待つ長さ。旅先の弱い電波では何十秒も返らず、その間は白い画面のままになる */
+const WAIT_MS = 3000
+const isPage = r => (r.headers.get('content-type') ?? '').includes('text/html') // 古い版の部品が無くなると、代わりにページが返ることがある
+/** ページを控えにする。中で使う部品が揃ってから置き換える（ページだけ新しくなると、次に圏外で開いたときに部品が無く、白い画面になる） */
+async function keep(res) {
+  const c = await caches.open(CACHE), html = await res.clone().text()
+  for (const [path] of html.matchAll(/\/assets\/[^"']+/g)) {
+    const hit = await c.match(path)
+    if (hit && !isPage(hit)) continue
+    const r = await fetch(path)
+    if (!r.ok || r.type !== 'basic' || isPage(r)) return
+    await c.put(path, r)
+  }
+  await c.put('/', res)
+}
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
@@ -22,7 +37,6 @@ self.addEventListener('fetch', event => {
     event.respondWith((async () => {
       const c = await caches.open(CACHE)
       const hit = await c.match(req)
-      const isPage = r => (r.headers.get('content-type') ?? '').includes('text/html') // 古い版の部品が無くなると、代わりにページが返ることがある
       if (hit && !isPage(hit)) return hit
       const res = await fetch(req)
       if (res.ok && res.type === 'basic' && !isPage(res)) c.put(req, res.clone())
@@ -31,14 +45,15 @@ self.addEventListener('fetch', event => {
     return
   }
   if (req.mode === 'navigate') {
+    const page = fetch(req, { cache: 'no-store' })
+    // ログイン（Cloudflare Access）への転送などは控えにしない。待ちきれずに控えを出したときも、あとから届いた新しいページは次のために控える
+    event.waitUntil(page.then(res => { if (res.ok && res.type === 'basic' && !res.redirected) return keep(res.clone()) }).catch(() => {}))
     event.respondWith((async () => {
+      const copy = await caches.match('/')
       try {
-        const res = await fetch(req, { cache: 'no-store' })
-        // ログイン（Cloudflare Access）への転送などは控えにしない
-        if (res.ok && res.type === 'basic' && !res.redirected) (await caches.open(CACHE)).put('/', res.clone())
-        return res
+        return await (copy ? Promise.race([page, new Promise(ok => setTimeout(ok, WAIT_MS, copy))]) : page)
       } catch {
-        return (await caches.match('/')) ?? new Response('<meta charset="utf-8"><p style="font-family:sans-serif;padding:16px">オフラインです。つながってから開き直してください。</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+        return copy ?? new Response('<meta charset="utf-8"><p style="font-family:sans-serif;padding:16px">オフラインです。つながってから開き直してください。</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
       }
     })())
   }

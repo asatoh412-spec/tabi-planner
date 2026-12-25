@@ -144,6 +144,26 @@ export function chooseLodging(plan: Plan, dayIndex: number, h: Candidate): Plan 
   return { ...plan, days: plan.days.map((d, i) => (i === dayIndex ? { ...d, lodging: { ...lodgingStop(h, d.lodging), pinned: true } } : d)) }
 }
 
+/** 同じ宿に続けて泊まる夜の、最初と最後の日（その日を含む） */
+export function stayOf(plan: Plan, di: number): { from: number; to: number } {
+  const id = plan.days[di].lodging?.placeId, same = (i: number) => !!id && plan.days[i]?.lodging?.placeId === id
+  let from = di, to = di
+  while (same(from - 1)) from--
+  while (same(to + 1)) to++
+  return { from, to }
+}
+
+/** この日の宿に、続けてもう1泊できる夜（同じ宿が続く夜の次）。最後の夜まで続いているか、次の夜の宿を使う人が別に決めてあれば無い */
+export function nextNight(plan: Plan, di: number): number | undefined {
+  const i = stayOf(plan, di).to + 1
+  return plan.days[di].lodging && i < plan.days.length - 1 && !plan.days[i].lodging?.pinned ? i : undefined
+}
+/** その夜の宿も、di 日目の宿と同じにする */
+export function stayOn(plan: Plan, di: number, night: number): Plan {
+  const l = plan.days[di].lodging!
+  return { ...plan, days: plan.days.map((d, i) => (i === night ? { ...d, lodging: { ...l, id: d.lodging?.id ?? newId(), stayMin: 0, pinned: true, transitIn: undefined } } : i === di ? { ...d, lodging: { ...l, pinned: true } } : d)) }
+}
+
 // ---------- Claude による組み立て ----------
 
 interface DraftDay { date: string; stops: { id: string; stayMin: number; kind: StopKind }[]; lodgingArea?: string; rainPlan?: string }

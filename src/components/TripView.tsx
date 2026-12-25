@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { getSettings, getTrip, listAreas, newId, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
-import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, regenerateDay, timeProblem, type Remake } from '../lib/generate'
+import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, nextNight, regenerateDay, stayOf, stayOn, timeProblem, type Remake } from '../lib/generate'
 import { addStop, canUndo, undoOf, undone, type Undo } from '../lib/edit'
-import { fetchLive, googleKey, known, peek, remember, useLive } from '../lib/live'
+import { fetchLive, googleKey, known, learnWords, peek, remember, useLive, wordOf } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
 import { KIND, LEGMODE } from '../lib/words'
@@ -41,7 +41,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
 
   useEffect(() => {
     let off = false
-    const load = () => getTrip(tripId).then(t => { if (!off) setGone(!t); if (t && !off) { t = { ...t, conditions: normalizeConditions(t.conditions) }; setTrip(old => (old && JSON.stringify(old) === JSON.stringify(t) ? old /* 同じなら描き直さない（地図を読み込み直さないため） */ : t!)); setSel(s => (s === 'compare' ? t!.plans.length > 1 : t!.plans.some(p => p.id === s)) ? s : (t!.adoptedPlanId ?? t!.plans[0]?.id ?? '')) } })
+    const load = () => getTrip(tripId).then(t => { if (!off) setGone(!t); if (t && !off) { t = { ...t, conditions: normalizeConditions(t.conditions) }; learnWords(t.conditions.wishes); setTrip(old => (old && JSON.stringify(old) === JSON.stringify(t) ? old /* 同じなら描き直さない（地図を読み込み直さないため） */ : t!)); setSel(s => (s === 'compare' ? t!.plans.length > 1 : t!.plans.some(p => p.id === s)) ? s : (t!.adoptedPlanId ?? t!.plans[0]?.id ?? '')) } })
     load()
     const job = jobs.get(tripId)
     if (job) { setBusy('前の操作の続きをしています'); job.then(async n => { await load(); if (!off) { setBusy(''); setNote(n) } }) }
@@ -270,6 +270,9 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
     if (next !== mark) { marks.current.set(JSON.stringify(was), { was: mark, now: next }); setMark(next) }
   }, [plan, mark, now])
   const list = useRef<HTMLOListElement>(null)
+  // 日数が多いと日のタブは横に送るので、選んだ日のタブが見えるようにする（旅の終わりごろに開くと、きょうのタブが画面の外にある）
+  const tabs = useRef<HTMLDivElement>(null)
+  useEffect(() => { const t = tabs.current, on = t?.children[di] as HTMLElement | undefined; if (t && on) t.scrollLeft = on.offsetLeft - (t.clientWidth - on.offsetWidth) / 2 }, [di])
   const [view, setView] = useState<'list' | 'map'>('list')
   const [areas, setAreas] = useState<MapArea[]>([])
   useEffect(() => { listAreas().then(a => setAreas(a.filter(x => trip.conditions.areaIds.includes(x.id)))) }, [trip.conditions.areaIds])
@@ -287,7 +290,7 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
     if (!shown.current) return // 待っている間にほかの画面へ移ったら、印刷しない
     flushSync(() => { setPreparing(false); redraw(n => n + 1) })
     // 控えとして使えないものを、気付かないまま持って行かないように知らせる
-    const noName = all.filter(x => !x.official && !peek(x.placeId)).length
+    const noName = all.filter(x => !x.official && !peek(x.placeId) && !wordOf(x.placeId)).length
     if (noName && !confirm(`場所の名前を${noName}か所取れませんでした（圏外など）。名前の無いまま印刷しますか？`)) return
     window.print()
   }
@@ -347,7 +350,7 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
       </div>
 
       {preparing && <p className="busy">印刷の準備をしています（場所の名前を取っています）</p>}
-      <div className="day-tabs">
+      <div className="day-tabs" ref={tabs}>
         {plan.days.map((d, i) => <button key={d.date} className={i === di ? 'on' : ''} onClick={() => setDi(i)}><small>{i + 1}日目</small>{fmtDate(d.date)}</button>)}
       </div>
       <div className="day-stats">
@@ -405,7 +408,8 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
       </div>
 
       <PrintPlan trip={trip} plan={plan} />
-      {di < plan.days.length - 1 && <Hotels day={day} next={plan.days[di + 1]} adults={c.adults ?? 1} busy={busy} onPick={h => onChange(chooseLodging(plan, di, h), `${di + 1}日目の宿を「${h.name}」にしました`)} />}
+      {di < plan.days.length - 1 && <Hotels key={di} plan={plan} di={di} adults={c.adults ?? 1} busy={busy} center={[day.stops.at(-1), day.lodging].map(x => x && coordOf(x)).find(p => p) ?? day.startPoint} onPick={h => onChange(chooseLodging(plan, di, h), `${di + 1}日目の宿を「${h.name}」にしました`)}
+        onStay={night => onChange(stayOn(plan, di, night), `${night + 1}日目の宿も「${nameOf(day.lodging!)}」にしました`)} />}
     </div>
   )
 }
@@ -613,16 +617,25 @@ function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean
 
 // ---------------- 宿 ----------------
 
-function Hotels({ day, next, adults, busy, onPick }: { day: Day; next: Day; adults: number; busy: boolean; onPick: (h: Candidate) => void }) {
-  const google = day.hotels.filter(h => h.source === 'google')
+function Hotels({ plan, di, adults, busy, center, onPick, onStay }: { plan: Plan; di: number; adults: number; busy: boolean; center: LatLng; onPick: (h: Candidate) => void; /** night 日目（0から）も、この日の宿にする */ onStay: (night: number) => void }) {
+  const day = plan.days[di], next = plan.days[di + 1]
+  const [find, setFind] = useState(false)
+  const chosen = day.lodging?.placeId, stay = stayOf(plan, di), more = nextNight(plan, di)
+  const found = day.hotels.filter(h => h.source === 'google' && h.placeId)
+  // 名前で探して選んだ宿は、候補に無いことがある。予約のリンクが要るので、先頭に出す
+  const google = [...(chosen && !found.some(h => h.placeId === chosen) ? [chosen] : []), ...found.map(h => h.placeId!)]
   const rakuten = day.hotels.filter(h => h.source === 'rakuten')
   const areaWord = day.lodgingArea ?? '宿泊エリア'
   return <div className="box">
     <h3>宿の候補（{fmtDate(day.date)}泊）</h3>
     {!day.hotelsFetchedAt && <p className="note">「その他の操作」の「宿を探し直す」で、この日の最後の立ち寄り先から{LODGING_KM}km以内の宿を探します</p>}
+    {stay.to > stay.from && <p>{fmtDate(plan.days[stay.from].date)}から{stay.to - stay.from + 1}泊、同じ宿です。</p>}
+    {more !== undefined && <button disabled={busy} onClick={() => onStay(more)}>次の夜（{fmtDate(plan.days[more].date)}泊）も、この宿にする</button>}
     {day.hotelsFetchedAt && google.length === 0 && rakuten.length === 0 && <p className="note">宿が見つかりませんでした（最後の立ち寄り先から{LODGING_KM}km以内）</p>}
-    {google.length > 0 && <ul className="list hotels">{google.map(h => <GoogleHotel key={h.placeId} placeId={h.placeId!} checkin={day.date} checkout={next.date} adults={adults} busy={busy} chosen={day.lodging?.placeId === h.placeId} onPick={onPick} />)}</ul>}
+    {google.length > 0 && <ul className="list hotels">{google.map(id => <GoogleHotel key={id} placeId={id} checkin={id === chosen ? plan.days[stay.from].date : day.date} checkout={id === chosen ? plan.days[stay.to + 1].date : next.date} adults={adults} busy={busy} chosen={id === chosen} onPick={onPick} />)}</ul>}
     {google.length > 0 && <p className="note">情報：Google Maps。空室と料金は各予約サイトで確認してください。</p>}
+    {find ? <div className="find-hotel"><b>予約した宿を入れる</b><PlaceSearch hint="宿の名前" used={id => (id === chosen ? 'この宿で計画中' : '')} busy={busy} center={center} onPick={h => { setFind(false); onPick(h) }} /><button className="ghost" onClick={() => setFind(false)}>やめる</button></div>
+      : <button className="add-stop" disabled={busy} onClick={() => setFind(true)}>予約した宿・ほかの宿を、名前で入れる</button>}
     {rakuten.length > 0 && <>
       <h3>楽天トラベルの空室</h3>
       <ul className="list">{rakuten.map(h => <li key={h.hotelNo}><a href={h.url} target="_blank" rel="noreferrer">{h.name}</a><span className="note">{h.minCharge ? `${h.minCharge.toLocaleString()}円〜` : ''}</span></li>)}</ul>

@@ -1,5 +1,5 @@
 import { coordOf, legMin, showTime } from '../lib/schedule'
-import { peek } from '../lib/live'
+import { peek, wordOf } from '../lib/live'
 import { fromMin } from '../lib/time'
 import { END, START, directionsUrl, latestLeave, left, skipIdeas, skipped, staying, type Forecast, type Mark, type Row } from '../lib/today'
 import { transitLinks } from '../lib/transit'
@@ -23,7 +23,7 @@ export default function TodayCard({ c, plan, di, now, f, mark, setMark }: { c: C
     if (id === END) return gate
     if (id === day.lodging?.id) return day.lodging.official?.name ?? peek(day.lodging.placeId)?.name ?? '宿'
     const i = day.stops.findIndex(s => s.id === id), s = day.stops[i]
-    return s ? s.official?.name ?? peek(s.placeId)?.name ?? `${i + 1}か所目（${KIND[s.kind]}）` : ''
+    return s ? s.official?.name ?? peek(s.placeId)?.name ?? wordOf(s.placeId) ?? `${i + 1}か所目（${KIND[s.kind]}）` : ''
   }
   const time = (r: Row) => showTime(fromMin(r.arrive), r.approx)
   const mine = mark?.plan === plan.id && mark.date === day.date ? mark : null

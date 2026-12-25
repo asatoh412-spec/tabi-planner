@@ -13,6 +13,11 @@ getSettings().catch(() => {})
 export const googleKey = () => currentGoogleKey
 export const peek = (id: string) => cache.get(id)
 
+/** 使う人が希望に書いた言葉。圏外や電波の弱い所で Google の名前が取れないとき、代わりに出す（自分で書いたものなので、旅行と一緒に保存してある） */
+const words = new Map<string, string>()
+export const learnWords = (wishes: { text: string; placeId?: string }[]) => wishes.forEach(w => { if (w.placeId && w.text.trim()) words.set(w.placeId, w.text.trim()) })
+export const wordOf = (id: string) => words.get(id)
+
 export function fetchLive(id: string): Promise<Candidate | null> {
   if (cache.has(id)) return Promise.resolve(cache.get(id)!)
   if (!navigator.onLine) return Promise.resolve(null)

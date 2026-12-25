@@ -1,7 +1,7 @@
 import { routeBetween } from '../api/clients'
 import type { Conditions, Day, Issue, Leg, LatLng, Pace, Plan, Settings, Stop } from '../types'
 import { checkOpen } from './hours'
-import { fetchLive, peek } from './live'
+import { fetchLive, peek, wordOf } from './live'
 import { dow, fromMin, toMin } from './time'
 import { transitLinks } from './transit'
 import { distanceKm, ensureOrigin } from './geo'
@@ -39,7 +39,7 @@ export function coordOf(stop: Stop): LatLng | null {
   return stop.official?.coord ?? null
 }
 export function nameOf(stop: Stop): string {
-  return stop.official?.name ?? peek(stop.placeId)?.name ?? '（名称を取得中）'
+  return stop.official?.name ?? peek(stop.placeId)?.name ?? wordOf(stop.placeId) ?? '（名称を取得中）'
 }
 
 async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: string, bName: string, date: string, hhmm: string): Promise<Leg> {
