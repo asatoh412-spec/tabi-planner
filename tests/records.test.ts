@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, type Seen } from '../src/lib/records'
+import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, type Seen } from '../src/lib/records'
 import spots from '../src/data/spots.json'
-import type { PrefSpots, SpotRecord, TripLog } from '../src/types'
+import type { PrefSpots, SpotRecord, TripLog, Wish } from '../src/types'
+import { conditions } from './helpers'
 
 const data: PrefSpots[] = [{ code: 2, name: '青森県', sources: [], spots: ['弘前城', '奥入瀬渓流', 'ねぶた'].map(n => ({ id: `2:${n}`, name: n, city: '', cat: '自然', src: '' })) }]
 const rec = (id: string, x: Partial<SpotRecord> = {}): SpotRecord => ({ id, pref: 2, visited: true, ...x })
@@ -154,4 +155,18 @@ test('記録の名所の ID：保存のときに残し、別の旅行の印を�
   const old = (spot?: string | null) => log({ tripId: 'A', start: '2026-12-10', items: [{ placeId: 'old', kind: 'sight', day: 1, visited: true, pref: 2, spot }, { placeId: 'a', kind: 'sight', day: 0, visited: true, pref: 2 }] })
   const run = async (spot?: string | null) => { const r = await open({ went: [true, false, false], other: B(null), mine: old(spot), date: '2026-12-11' }); return [r.marks[0], r.oldDates] }
   assert.deepEqual([await run('2:弘前城'), await run(null), await run()], [['true 2026-12-10 A', 0], ['true 2026-12-11 A', 0], ['true 2026-12-11 A', 1]])
+})
+test('名所リストの名前：括弧の読みを外す。リストに無ければ出さない', () => {
+  const d: PrefSpots[] = [{ code: 17, name: '石川県', sources: [], spots: ['妙立寺（忍者寺）', '兼六園'].map(n => ({ id: `17:${n}`, name: n, city: '', cat: '寺社', src: '' })) }]
+  assert.deepEqual([listName('17:妙立寺（忍者寺）', d), listName('17:兼六園', d), listName('17:無い', d), listName(null, d), listName(undefined, d)], ['妙立寺', '兼六園', undefined, undefined, undefined])
+})
+test('次の旅の条件：行った希望を外し、行った名所だけを除外に入れる。行けなかった希望・元の条件はそのまま', () => {
+  const w = (id: string, text: string, priority: Wish['priority'], placeId?: string): Wish => ({ id, text, priority, placeId })
+  const c = conditions({ start: '2026-05-01T07:00', wishes: [w('1', '弘前城', 'must', 'p1'), w('2', '奥入瀬', 'want', 'p2'), w('3', 'そば', 'must', 'p3'), w('4', '温泉', 'auto'), w('5', 'ねぶた', 'exclude')] })
+  const was = JSON.stringify(c)
+  const it = (placeId: string, kind: 'sight' | 'meal' | 'lodging', visited: boolean, spot?: string | null) => ({ placeId, kind, day: 0, visited, spot })
+  const l = log({ items: [it('p1', 'sight', true, '2:弘前城'), it('p2', 'sight', false), it('p3', 'meal', true, '2:奥入瀬渓流'), it('p4', 'sight', true, '2:ねぶた'), it('p5', 'lodging', true, '2:奥入瀬渓流'), it('p6', 'sight', true, null)] })
+  const r = nextTrip(c, l, data, () => 'n')
+  assert.deepEqual(r.conditions.wishes.map(x => [x.priority, x.text]), [['want', '奥入瀬'], ['auto', '温泉'], ['exclude', 'ねぶた'], ['exclude', '弘前城']])
+  assert.deepEqual([r.gone.map(x => x.text), r.out, r.conditions.start, JSON.stringify(c) === was], [['弘前城', 'そば'], ['弘前城'], c.start, true])
 })

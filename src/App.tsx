@@ -159,7 +159,7 @@ export default function App() {
         {view.k === 'area' && <AreaPicker onBack={view.fromForm || draft ? () => openForm(draft) : undefined}
           onSaved={draft ? a => setDraft({ ...draft, conditions: { ...draft.conditions, areaIds: [...new Set([...(draft.conditions.areaIds ?? []), a.id])] } }) : undefined} />}
         {view.k === 'settings' && <Settings />}
-        {view.k === 'records' && <LoadGuard making={making.length > 0} unsaved={unsaved.length > 0}><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records sub={view.sub} open={sub => push({ k: 'records', sub })} back={back} /></Suspense></LoadGuard>}
+        {view.k === 'records' && <LoadGuard making={making.length > 0} unsaved={unsaved.length > 0}><Suspense fallback={<p className="note page">読み込んでいます…</p>}><Records sub={view.sub} open={sub => push({ k: 'records', sub })} back={back} onNext={async c => { if (await mayDropDraft({ name: '', conditions: c })) openForm({ name: '', conditions: c, withEvents: true, from: chosen('', c) }) }} /></Suspense></LoadGuard>}
       </main>
       <nav className="tabs no-print">
         {([['trips', '旅行'], ['records', '記録'], ['settings', '設定']] as const).map(([k, l]) =>

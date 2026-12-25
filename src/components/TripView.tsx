@@ -14,6 +14,7 @@ import { END, doneStops, followEdit, forecast, loadMark, remakeToday, startFromN
 import { bookingLinks, transitLinks } from '../lib/transit'
 import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip, type Wish } from '../types'
 import { GoogleRouteMap, PLAN_COLORS } from './Maps'
+import SharePlan from './SharePlan'
 import TodayCard from './TodayCard'
 
 
@@ -118,9 +119,9 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       </div>}
       <button className="link" onClick={onBack}>← 旅行一覧</button>
       <h1>{trip.name}</h1>
-      <p className="note">{plan ? `${fmtSpan(plan.days[0].date, plan.days.at(-1)!.date)}・` : ''}{PACE_LIMITS[c.pace ?? 'standard'].label}・{{ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' }[c.mode ?? 'walk_transit']}</p>
+      <p className="note">{plan ? `${fmtSpan(plan.days[0].date, plan.days.at(-1)!.date)}・` : ''}{PACE_LIMITS[c.pace ?? 'standard'].label}・{{ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' }[c.mode ?? 'walk_transit']}{c.adults ? `・${c.adults}人` : ''}</p>
 
-      <TimeEditor trip={trip} busy={!!busy} onFull={cc => onRegenerate(cc, trip.name)} onApply={c2 => run('時刻を変えて計算し直しています', async () => {
+      <TimeEditor trip={trip} busy={!!busy} onAdults={n => update(t => ({ ...t, conditions: { ...t.conditions, adults: n } }))} onFull={cc => onRegenerate(cc, trip.name)} onApply={c2 => run('時刻を変えて計算し直しています', async () => {
         const s = await getSettings()
         const travel = c2.homeTravelMin ?? c2.homeTravelEst ?? 0
         const problem = timeProblem(c2, travel, Infinity)
@@ -269,6 +270,7 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
     const next = now ? startFromNow({ plan: { ...plan, days: was }, mark }, plan, now.di, now.now, kept) : kept
     if (next !== mark) { marks.current.set(JSON.stringify(was), { was: mark, now: next }); setMark(next) }
   }, [plan, mark, now])
+  const [sharing, setSharing] = useState(false)
   const list = useRef<HTMLOListElement>(null)
   // 日数が多いと日のタブは横に送るので、選んだ日のタブが見えるようにする（旅の終わりごろに開くと、きょうのタブが画面の外にある）
   const tabs = useRef<HTMLDivElement>(null)
@@ -336,6 +338,7 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
       </details>}
       <div className="row actions">
         {trip.adoptedPlanId !== plan.id ? <button className="primary" onClick={onAdopt}>この案を採用</button> : <span className="badge big">採用中の案</span>}
+        <button onClick={() => setSharing(!sharing)}>同行者に送る</button>
         <details className="menu">
           <summary>その他の操作</summary>
           <div className="menu-items" onClick={e => { const d = (e.currentTarget as HTMLElement).closest('details'); if (d) d.open = false }}>
@@ -349,6 +352,7 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
         </details>
       </div>
 
+      {sharing && <SharePlan trip={trip} plan={plan} di={Math.min(di, plan.days.length - 1)} today={!!now} busy={busy} onClose={() => setSharing(false)} />}
       {preparing && <p className="busy">印刷の準備をしています（場所の名前を取っています）</p>}
       <div className="day-tabs" ref={tabs}>
         {plan.days.map((d, i) => <button key={d.date} className={i === di ? 'on' : ''} onClick={() => setDi(i)}><small>{i + 1}日目</small>{fmtDate(d.date)}</button>)}
@@ -573,8 +577,8 @@ function PrintPlan({ trip, plan }: { trip: Trip; plan: Plan }) {
   </div>
 }
 
-/** 作成後に時刻の条件を変える。日付が変わらなければ、予定（立ち寄り先）はそのままで時刻だけ計算し直す（Claudeは呼ばない） */
-function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean; onApply: (c: Conditions) => void; onFull: (c: Conditions) => void }) {
+/** 作成後に、人数と時刻の条件を変える。人数は宿の予約のリンクに使うだけなので、計算し直さずに保存する。時刻は、日付が変わらなければ、予定（立ち寄り先）はそのままで時刻だけ計算し直す（Claudeは呼ばない） */
+function TimeEditor({ trip, busy, onAdults, onApply, onFull }: { trip: Trip; busy: boolean; onAdults: (n: number) => void; onApply: (c: Conditions) => void; onFull: (c: Conditions) => void }) {
   const c = trip.conditions
   const [open, setOpen] = useState(false)
   const [start, setStart] = useState(c.start ?? '')
@@ -589,8 +593,12 @@ function TimeEditor({ trip, busy, onApply, onFull }: { trip: Trip; busy: boolean
   const needTm = (sb === 'home' || eb === 'home') && !tmMin && !c.homeTravelEst
   /** 開くたびに今の条件を入れ直す（「早めに帰る」などで条件が変わっていることがある） */
   const show = () => { setStart(c.start ?? ''); setEnd(c.end ?? ''); setSb(c.startBasis ?? 'gateway'); setEb(c.endBasis ?? 'gateway'); setTm(c.homeTravelMin ? String(c.homeTravelMin) : ''); setOpen(true) }
-  if (!open) return <div className="row"><button onClick={show}>条件を変える（出発・終了の時刻など）</button></div>
+  if (!open) return <div className="row"><button onClick={show}>条件を変える（時刻・人数）</button></div>
+  const adults = c.adults ?? 1, vacant = trip.plans.some(p => p.days.some(d => d.hotels.some(h => h.source === 'rakuten')))
   return <div className="box">
+    <h3>人数を変える</h3>
+    <label className="people">人数 <select value={adults} disabled={busy} onChange={e => onAdults(Number(e.target.value))}>{[...new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, adults])].map(n => <option key={n} value={n}>{n}人</option>)}</select></label>
+    <p className="note">選ぶとすぐ変わり、宿の予約サイトがその人数で開きます。予定と時刻は変わりません（費用はかかりません）。{vacant && '楽天トラベルの空室は、「その他の操作」の「宿を探し直す」で調べ直せます。'}</p>
     <h3>時刻の条件を変える</h3>
     <div className="grid2">
       <div>

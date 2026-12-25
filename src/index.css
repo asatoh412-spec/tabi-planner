@@ -282,3 +282,11 @@ button.small { padding: 4px 8px; font-size: 13px; }
 .edit-bar span { flex: 1 1 9em; min-width: 0; overflow-wrap: anywhere; }
 .edit-bar button { flex: none; padding: 8px 12px; }
 .edit-bar .ghost { color: inherit; }
+.share-text { margin: 8px 0 0; padding: 10px; max-height: 45vh; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-family: inherit; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.people { display: flex; align-items: center; gap: 8px; }
+.people select { width: auto; margin: 0; }
+.trip-memo { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review li { align-items: baseline; flex-wrap: nowrap; }
+.review .place { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; }
+.review .memo { font-size: 14px; color: var(--ink); }
+.review a { flex: none; }

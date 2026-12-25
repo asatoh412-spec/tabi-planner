@@ -19,7 +19,7 @@ interface OriginCand { title: string; sub: string; coord: { lat: number; lng: nu
 export interface StartRequest { name: string; conditions: Conditions; withEvents: boolean }
 
 /** 入力中の控え。wish は、欄に打って、まだ追加していない希望。from は、旅行から開いたときの、その旅行の条件（lib/draft.ts の chosen） */
-export type Draft = StartRequest & { from?: string; wish?: { text: string; priority: Priority } }
+export type Draft = StartRequest & { from?: string; wish?: { text: string; priority: Priority }; /** 出発日を消している間の、元の出発日と泊数（読み込み直しても、選び直したときに泊数を保つため） */ held?: Held }
 
 const sameText = (a: string, b: string) => a.normalize('NFKC') === b.normalize('NFKC')
 
@@ -33,8 +33,10 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
   const [wishText, setWishText] = useState(initial?.wish?.text ?? '')
   const [wishPri, setWishPri] = useState<Priority>(initial?.wish?.priority ?? 'must')
   const [wishAdded, setWishAdded] = useState<Wish>()
+  /** 入ってきた日付（前の旅・「よく使う条件」・控え）。過ぎていれば、出発日を選び直したときに泊数を保って帰る日も動かす。帰る日や日時を自分で変えたら、やめる */
+  const [held, setHeld] = useState<Held | null>(() => heldOf(c.start, c.end) ?? initial?.held ?? null)
   const [withEvents, setWithEvents] = useState(initial?.withEvents ?? true)
-  useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(initial?.from ? { from: initial.from } : {}), ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}) }) }, [name, c, withEvents, wishText, wishPri])
+  useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(initial?.from ? { from: initial.from } : {}), ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}), ...(held && !c.start ? { held } : {}) }) }, [name, c, withEvents, wishText, wishPri, held])
 
   // 新しい旅行では「いつもの条件」（設定タブ）を初期値として入れる
   useEffect(() => {
@@ -82,8 +84,6 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
 
   /** 出発日が帰る日を追い越したら、帰る日も合わせる。打っている途中の日付で動かした分は、次の変更で元の帰る日から考え直す */
   const moved = useRef<{ to: string; from: string } | null>(null)
-  /** 入ってきた日付（前の旅・「よく使う条件」・控え）。過ぎていれば、出発日を選び直したときに泊数を保って帰る日も動かす。帰る日や日時を自分で変えたら、やめる */
-  const [held, setHeld] = useState<Held | null>(() => heldOf(c.start, c.end))
   const [redate, setRedate] = useState(false) // 日付を選び直したあとも、その段にいる間は欄を出しておく（打っている途中で消さない）
   const past = isPast(c.start) && c.start! >= '1000' /* 年を打っている途中は、まだ知らせない */, stay = nightsOf(c.start, c.end)
   const keeps = held && isPast(held.from) ? fmtNights(held.nights) : ''

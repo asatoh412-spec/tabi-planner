@@ -38,9 +38,8 @@ export function coordOf(stop: Stop): LatLng | null {
   if (stop.googleCoord) return stop.googleCoord
   return stop.official?.coord ?? null
 }
-export function nameOf(stop: Stop): string {
-  return stop.official?.name ?? peek(stop.placeId)?.name ?? wordOf(stop.placeId) ?? '（名称を取得中）'
-}
+export const knownName = (stop: Stop): string | undefined => stop.official?.name ?? peek(stop.placeId)?.name ?? wordOf(stop.placeId)
+export const nameOf = (stop: Stop): string => knownName(stop) ?? '（名称を取得中）'
 
 async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: string, bName: string, date: string, hhmm: string): Promise<Leg> {
   if (distanceKm(a, b) < 0.05) return { mode: 'walk', minutes: 0, meters: 0 }

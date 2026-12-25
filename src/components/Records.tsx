@@ -1,20 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { deleteSpotRec, exportRecords, importRecords, listPrefRecs, listSpotRecs, listTripLogs, listTrips, newId, savePrefRec, saveSpotRec, saveTripRecord } from '../db'
 import { MAP_VIEWBOX, PREF_PATHS } from '../data/japanMap'
-import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, loadSpots, prefOf, prefStats, rateColor, tripMarks, type PrefStat } from '../lib/records'
+import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, listName, loadSpots, prefOf, prefStats, rateColor, tripMarks, type PrefStat } from '../lib/records'
 import { canLeave, useUnsaved } from '../lib/leave'
-import { fetchLive, known, useLive } from '../lib/live'
+import { fetchLive, known, learnWords, useLive, wordOf } from '../lib/live'
 import { coordOf } from '../lib/schedule'
-import { today } from '../lib/time'
-import type { PrefLevel, PrefRecord, PrefSpots, SpotRecord, Stop, Trip, TripLog, TripLogItem } from '../types'
+import { fmtSpan, today } from '../lib/time'
+import TripReview from './TripReview'
+import type { Conditions, PrefLevel, PrefRecord, PrefSpots, SpotRecord, Stop, Trip, TripLog, TripLogItem } from '../types'
 
 type Mode = 'rate' | 'level'
+/** 日付を入れずに作った旅行もあるので、日付は条件ではなく予定から取る */
+const daysOf = (t: Trip) => (t.plans.find(p => p.id === t.adoptedPlanId) ?? t.plans[0])?.days ?? []
 const CATS = ['自然', '寺社', '城・史跡', '街並み・建物', '博物館・美術館', '温泉', '公園・庭園', '祭り・体験', 'その他']
 
-/** 記録の中で開いている画面（県の名所か、旅行のあとの記録）。端末の「戻る」で地図に戻れるよう、App の画面の移り変わりに入れる */
-export type RecordsSub = { pref: number } | { trip: string }
+/** 記録の中で開いている画面（県の名所、旅行のあとの記録を付ける・見返す）。端末の「戻る」で地図に戻れるよう、App の画面の移り変わりに入れる */
+export type RecordsSub = { pref: number } | { trip: string } | { log: string }
 
-export default function Records({ sub, open, back }: { sub?: RecordsSub; open: (s: RecordsSub) => void; back: () => void }) {
+export default function Records({ sub, open, back, onNext }: { sub?: RecordsSub; open: (s: RecordsSub) => void; back: () => void; /** この条件で、次の旅の画面を開く */ onNext: (c: Conditions) => void }) {
   const [data, setData] = useState<PrefSpots[] | null>(null)
   const [spots, setSpots] = useState<SpotRecord[]>([])
   const [prefs, setPrefs] = useState<PrefRecord[]>([])
@@ -23,25 +26,30 @@ export default function Records({ sub, open, back }: { sub?: RecordsSub; open: (
   const [mode, setMode] = useState<Mode>(() => { try { return (localStorage.getItem('tabi-rec-mode') as Mode) || 'rate' } catch { return 'rate' } })
   const pref = sub && 'pref' in sub ? sub.pref : null, logTrip = sub && 'trip' in sub ? sub.trip : null
   const setPref = (pref: number) => open({ pref })
-  const reload = async () => { setSpots(await listSpotRecs()); setPrefs(await listPrefRecs()); setLogs(await listTripLogs()); setTrips(await listTrips()) }
+  const reload = async () => { setSpots(await listSpotRecs()); setPrefs(await listPrefRecs()); setLogs(await listTripLogs()); const ts = await listTrips(); ts.forEach(t => learnWords(t.conditions.wishes)); setTrips(ts) }
   const [failed, setFailed] = useState(false)
+  const after = useRef<HTMLHeadingElement>(null)
   useEffect(() => { loadSpots().then(setData, () => setFailed(true)); reload() }, [])
   useEffect(() => { try { localStorage.setItem('tabi-rec-mode', mode) } catch { /* 保存できなくても続行 */ } }, [mode])
   const stats = useMemo(() => (data ? prefStats(data, spots, prefs, logs) : new Map<number, PrefStat>()), [data, spots, prefs, logs])
   if (failed) throw new Error('名所リストを読み込めませんでした') // App の LoadGuard が案内を出す
   if (!data) return <section className="page"><p className="note">名所リストを読み込んでいます…</p></section>
 
-  if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={back} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
+  if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={back} onLog={log => open({ log })} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
   const trip = logTrip ? trips.find(t => t.id === logTrip) : undefined
   if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} logs={logs} recs={spots} onBack={back} onSaved={reload} />
+
+  const log = sub && 'log' in sub ? logs.find(l => l.tripId === sub.log) : undefined
+  if (log) { const t = trips.find(x => x.id === log.tripId); return <TripReview key={log.tripId} log={log} trip={t} data={data} onBack={back} onEdit={t && daysOf(t).length ? () => open({ trip: t.id }) : undefined} onNext={onNext} /> }
 
   const all = [...stats.values()]
   const total = all.reduce((a, s) => a + s.total, 0), visited = all.reduce((a, s) => a + s.visited, 0)
   const points = all.reduce((a, s) => a + LEVEL_POINTS[s.level], 0)
   const fill = (code: number) => { const s = stats.get(code); return !s ? LEVEL_COLORS[0] : mode === 'rate' ? rateColor(s.rate) : LEVEL_COLORS[s.level] }
-  // 日付を入れずに作った旅行もあるので、日付は条件ではなく予定から取る
-  const daysOf = (t: Trip) => (t.plans.find(p => p.id === t.adoptedPlanId) ?? t.plans[0])?.days ?? []
-  const done = trips.filter(t => daysOf(t)[0]?.date <= today()).sort((a, b) => daysOf(b)[0].date.localeCompare(daysOf(a)[0].date))
+  const done = trips.filter(t => daysOf(t)[0]?.date <= today()).map(t => ({ id: t.id, name: t.name, start: daysOf(t)[0].date, end: daysOf(t).at(-1)!.date, log: logs.find(l => l.tripId === t.id), trip: true }))
+  // 旅行を一覧から消したあとや、別の端末で記録だけを読み込んだときも、付けた記録は見られるようにする
+  const only = logs.filter(l => !done.some(t => t.id === l.tripId)).map(l => ({ id: l.tripId, name: l.tripName, start: l.start, end: l.end, log: l, trip: trips.some(t => t.id === l.tripId) }))
+  const past = [...done, ...only].sort((a, b) => b.start.localeCompare(a.start))
 
   return (
     <section className="page records">
@@ -51,6 +59,7 @@ export default function Records({ sub, open, back }: { sub?: RecordsSub; open: (
         <div><b>{points}</b><span>/188</span><small>経県値</small></div>
         <div><b>{all.filter(s => s.level >= 2).length}</b><span>/47</span><small>降り立った県</small></div>
       </div>
+      {past.length > 0 && <button className="link" onClick={() => after.current?.scrollIntoView()}>旅行のあとの記録（{past.length}件{past.some(t => !t.log) && `・未記録${past.filter(t => !t.log).length}件`}）↓</button>}
       <div className="seg">
         <button className={mode === 'rate' ? 'on' : ''} onClick={() => setMode('rate')}>名所の制覇率</button>
         <button className={mode === 'level' ? 'on' : ''} onClick={() => setMode('level')}>県との関わり（経県値）</button>
@@ -80,16 +89,14 @@ export default function Records({ sub, open, back }: { sub?: RecordsSub; open: (
         })}
       </div>
 
-      <h2>旅行のあとの記録</h2>
-      {done.length === 0 && <p className="note">出発日を過ぎた旅行がここに出ます。</p>}
+      <h2 ref={after}>旅行のあとの記録</h2>
+      {past.length === 0 && <p className="note">出発日を過ぎた旅行がここに出ます。</p>}
       <ul className="list">
-        {done.map(t => {
-          const l = logs.find(x => x.tripId === t.id)
-          return <li key={t.id}>
-            <span><b>{t.name}</b><br /><small className="note">{daysOf(t)[0].date}〜{daysOf(t).at(-1)!.date}{l ? `・記録済み（${l.items.filter(i => i.visited).length}か所）` : '・未記録'}</small></span>
-            <button className={l ? '' : 'primary'} style={{ marginLeft: 'auto' }} onClick={() => open({ trip: t.id })}>{l ? '直す' : '記録する'}</button>
-          </li>
-        })}
+        {past.map(t => <li key={t.id}>
+          <span><b>{t.name}</b><br /><small className="note">{fmtSpan(t.start, t.end)}{t.log ? `・${t.log.items.filter(i => i.visited).length}か所` : '・未記録'}{!t.trip && '・記録だけ'}</small></span>
+          {t.log ? <button style={{ marginLeft: 'auto' }} onClick={() => open({ log: t.id })}>見返す</button>
+            : <button className="primary" style={{ marginLeft: 'auto' }} onClick={() => open({ trip: t.id })}>記録する</button>}
+        </li>)}
       </ul>
 
       <Backup onImported={reload} />
@@ -98,7 +105,7 @@ export default function Records({ sub, open, back }: { sub?: RecordsSub; open: (
   )
 }
 
-function PrefDetail({ p, stat, recs, rec, logs, onBack, onChange, onLocal }: { p: PrefSpots; stat: PrefStat; recs: SpotRecord[]; rec?: PrefRecord; logs: TripLog[]; onBack: () => void; onChange: () => void; onLocal: (r: SpotRecord) => void }) {
+function PrefDetail({ p, stat, recs, rec, logs, onBack, onLog, onChange, onLocal }: { p: PrefSpots; stat: PrefStat; recs: SpotRecord[]; rec?: PrefRecord; logs: TripLog[]; onBack: () => void; onLog: (tripId: string) => void; onChange: () => void; onLocal: (r: SpotRecord) => void }) {
   const [cat, setCat] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(false)
@@ -164,7 +171,7 @@ function PrefDetail({ p, stat, recs, rec, logs, onBack, onChange, onLocal }: { p
       </div>
 
       {myLogs.length > 0 && <><h2>この県に関わる旅行</h2>
-        <ul className="list">{myLogs.map(l => <li key={l.tripId}><span><b>{l.tripName}</b> <small className="note">{l.start}〜{l.end}</small>{l.memo && <><br /><small>{l.memo}</small></>}</span></li>)}</ul></>}
+        <ul className="list">{myLogs.map(l => <li key={l.tripId}><span><button className="link" onClick={() => onLog(l.tripId)}>{l.tripName}</button> <small className="note">{fmtSpan(l.start, l.end)}</small>{l.memo && <><br /><small>{l.memo}</small></>}</span></li>)}</ul></>}
       {p.sources.length > 0 && <p className="credit">この県のリストの主な出典：{p.sources.slice(0, 4).map((u, i) => <a key={i} href={u} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>{new URL(u).hostname}</a>)}</p>}
     </section>
   )
@@ -222,7 +229,7 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
       {plan.days.map((d, di) => <div key={di} className="box">
         <h3>{di + 1}日目 {d.date}</h3>
         <ul className="spot-list">
-          {items.map((x, i) => x.day !== di ? null : <TripItem key={i} x={x} onChange={patch => upd(i, patch)} />)}
+          {items.map((x, i) => x.day !== di ? null : <TripItem key={i} x={x} data={data} onChange={patch => upd(i, patch)} />)}
         </ul>
       </div>)}
       <h2>通っただけ・乗り換えで降りた県</h2>
@@ -233,18 +240,18 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
       <label>旅行全体のメモ<textarea rows={3} value={memo} onChange={e => setMemo(e.target.value)} placeholder="良かったこと、次に生かすこと" /></label>
       <div className="row">
         <button className="primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '記録を保存'}</button>
-        {saved && <button onClick={() => canLeave() && onBack()}>地図に戻る</button>}
+        {saved && <button onClick={() => canLeave() && onBack()}>戻る</button>}
       </div>
       {msg && <p className="note">{msg}</p>}
     </section>
   )
 }
 
-function TripItem({ x, onChange }: { x: TripLogItem & { stop: Stop }; onChange: (p: Partial<TripLogItem>) => void }) {
+function TripItem({ x, data, onChange }: { x: TripLogItem & { stop: Stop }; data: PrefSpots[]; onChange: (p: Partial<TripLogItem>) => void }) {
   const live = useLive(x.placeId)
   return <li>
     <label className="check"><input type="checkbox" checked={x.visited} onChange={e => onChange({ visited: e.target.checked })} />
-      <span><b>{live?.name ?? x.stop.official?.name ?? '（名前を取得中）'}</b> <small className="note">{x.kind === 'lodging' ? '宿' : ''}</small></span></label>
+      <span><b>{live?.name ?? x.stop.official?.name ?? wordOf(x.placeId) ?? listName(x.spot, data) ?? '（名前を取得中）'}</b> <small className="note">{x.kind === 'lodging' ? '宿' : ''}</small></span></label>
     {x.visited && <input className="memo-in" value={x.memo ?? ''} onChange={e => onChange({ memo: e.target.value })} placeholder="メモ（任意）" />}
   </li>
 }

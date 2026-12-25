@@ -1,7 +1,7 @@
 // 旅の記録：名所の制覇率と、県ごとの関わりの深さ（経県値）を計算する
 import { request } from '../api/clients'
 import { addDays } from './time'
-import type { LatLng, PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog, TripLogItem } from '../types'
+import type { Conditions, LatLng, PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog, TripLogItem, Wish } from '../types'
 
 export const LEVELS: { v: PrefLevel; label: string; short: string }[] = [
   { v: 0, label: '未踏', short: '未踏' },
@@ -203,4 +203,24 @@ export function matchSpot(placeName: string, list: { id: string; name: string }[
     const parts = [s.name, ...(s.name.match(/[（(]([^）)]+)[）)]/)?.slice(1) ?? [])].map(norm).filter(x => x.length >= 2)
     return parts.some(b => a === b || (b.length >= 3 && a.includes(b)) || (a.length >= 3 && b.includes(a)))
   })
+}
+
+/** 名所リストの名前（同梱のもの。Google に聞かずに出せる）。「妙立寺（忍者寺）」は「妙立寺」 */
+export function listName(spot: string | null | undefined, data: PrefSpots[]): string | undefined {
+  if (!spot) return undefined
+  const s = data.find(p => p.code === Number(spot.split(':')[0]))?.spots.find(s => s.id === spot)
+  return s && (s.name.replace(/[（(][^）)]*[）)]/g, '').trim() || s.name)
+}
+
+/**
+ * 行った旅の条件から、次の旅の条件を作る。行った所を必須・できればに書いてあれば外し、名所リストにある所は、また選ばれないように「除外」に入れる。
+ * 除外に書くのは名所リストの名前だけ（Google の名前は保存しない。食事や宿は、名前が名所を含んでいるだけのことがあるので入れない）。
+ * gone は外した希望、out は除外に入れる名前
+ */
+export function nextTrip(c: Conditions, log: TripLog, data: PrefSpots[], id: () => string): { conditions: Conditions; gone: Wish[]; out: string[] } {
+  const went = log.items.filter(i => i.visited), same = (a: string, b: string) => norm(a) === norm(b)
+  const gone = c.wishes.filter(w => (w.priority === 'must' || w.priority === 'want') && !!w.placeId && went.some(i => i.placeId === w.placeId))
+  const left = c.wishes.filter(w => !gone.includes(w))
+  const out = [...new Set(went.filter(i => i.kind === 'sight').map(i => listName(i.spot, data)).filter(n => n !== undefined))].filter(n => !left.some(w => same(w.text, n)))
+  return { conditions: { ...c, wishes: [...left, ...out.map((text): Wish => ({ id: id(), priority: 'exclude', text }))] }, gone, out }
 }
