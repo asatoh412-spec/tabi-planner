@@ -6,6 +6,7 @@ import { autoGateway, distanceKm } from '../lib/geo'
 import { timeProblem } from '../lib/generate'
 import { isEnter } from '../lib/key'
 import { PACE_LIMITS } from '../lib/schedule'
+import { addDays, fmtNights, fmtSpan, isPast, nightsOf } from '../lib/time'
 import { emptyConditions, normalizeConditions, type Conditions, type MapArea, type Mode, type Pace, type Preset, type Priority, type Wish } from '../types'
 
 const PRI: { v: Priority; label: string }[] = [
@@ -81,8 +82,15 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
 
   /** 出発日が帰る日を追い越したら、帰る日も合わせる。打っている途中の日付で動かした分は、次の変更で元の帰る日から考え直す */
   const moved = useRef<{ to: string; from: string } | null>(null)
+  /** 過ぎた出発日（前の旅や「よく使う条件」のもの）を選び直すときの泊数。帰る日も一緒に動かす。帰る日を自分で変えたら、やめる */
+  const nights = useRef<number | null>(null)
+  const [redate, setRedate] = useState(false) // 日付を選び直したあとも、その段にいる間は欄を出しておく（打っている途中で消さない）
+  const past = isPast(c.start), stay = nightsOf(c.start, c.end)
+  useEffect(() => { setRedate(false); if (past && (step === 1 || step === 3)) scrollTo(0, 0) /* 知らせは上に出る。前の画面の位置のままだと隠れる */ }, [step])
+  const holdNights = () => { if (past && stay !== null) nights.current = stay }
   function setStartDate(v: string) {
     const cur = c.end?.slice(0, 10) ?? ''
+    if (nights.current !== null) { moved.current = null; setDates(v, v >= '1000' ? addDays(v, nights.current) : cur); return } // 年を打っている途中（0002年など）では、帰る日はまだ動かさない
     const want = moved.current?.to === cur ? moved.current.from : cur
     if (v && want < v) { moved.current = { to: v, from: want }; setDates(v, v) }
     else { if (v) moved.current = null; setDates(v, v ? want : cur) }
@@ -169,7 +177,12 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
   const chosenAreas = areas.filter(a => c.areaIds.includes(a.id))
   const STEPS = ['行き先', '日程と移動', '希望', '確認して作る']
   const canNext = step !== 0 || c.areaIds.length > 0
-  const fmtD = (d?: string | null) => d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : '未定'
+  const fmtStart = c.start ? fmtSpan(c.start, c.start).split('〜')[0] : ''
+  /** 作り始めると費用がかかるので、過ぎた日付なら先に確かめる。行った旅を「記録」に残すために作ることもあるので、止めはしない（押したときの日付で見る。画面を開いたまま日が変わることがある） */
+  function start() {
+    if (isPast(c.start) && !confirm(`出発日（${fmtStart}）は過ぎています。この日付のまま作りますか？\n行った旅を「記録」に残すときなどは、このまま作れます（費用はいつもと同じだけかかります）。`)) { setRedate(true); scrollTo(0, 0); return }
+    onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })
+  }
 
   return (
     <section className="page">
@@ -180,7 +193,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         <h1>どこへ行きますか</h1>
       {presets.length > 0 && <div className="row">
         <span className="note">よく使う条件：</span>
-        {presets.map(p => <span key={p.id} className="chip"><button className="link" onClick={() => { setC({ ...emptyConditions(), ...structuredClone(p.conditions), wishes: [...p.conditions.wishes.filter(w => !wishAdded || !sameText(w.text, wishAdded.text)).map(w => ({ ...w, id: newId() })), ...(wishAdded ? [wishAdded] : []) /* いま知らせた希望は残す */] }); setOriginQ(p.conditions.origin?.label ?? '') }}>{p.name}</button><button className="ghost" aria-label="削除" onClick={async () => { await deletePreset(p.id); setPresets(await listPresets()) }}>×</button></span>)}
+        {presets.map(p => <span key={p.id} className="chip"><button className="link" onClick={() => { nights.current = null; setC({ ...emptyConditions(), ...structuredClone(p.conditions), wishes: [...p.conditions.wishes.filter(w => !wishAdded || !sameText(w.text, wishAdded.text)).map(w => ({ ...w, id: newId() })), ...(wishAdded ? [wishAdded] : []) /* いま知らせた希望は残す */] }); setOriginQ(p.conditions.origin?.label ?? '') }}>{p.name}</button><button className="ghost" aria-label="削除" onClick={async () => { await deletePreset(p.id); setPresets(await listPresets()) }}>×</button></span>)}
       </div>}
 
         <DestinationPicker areaIds={c.areaIds} onChange={ids => upd({ areaIds: ids })} />
@@ -202,10 +215,11 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         <h1>いつ、どう回りますか</h1>
       {problem && <p className="err">{problem}</p>}
       <div className="grid2">
-        <label>出発日<input type="date" value={c.start?.slice(0, 10) ?? ''} onChange={e => setStartDate(e.target.value)} /></label>
+        <label>出発日<input type="date" max="9999-12-31" /* 年を4桁にして、続けて月を打てるようにする */ value={c.start?.slice(0, 10) ?? ''} onFocus={holdNights} onChange={e => setStartDate(e.target.value)} /></label>
         {/* 帰る日は、出発日より前でもその場では直さない（キーボードで「10」と打つ途中の「1」で戻され、打てなくなる）。前のままなら上に理由が出て、作れない */}
-        <label>帰る日<input type="date" value={c.end?.slice(0, 10) ?? ''} onChange={e => { moved.current = null; setDates(c.start?.slice(0, 10) || e.target.value, e.target.value) }} /></label>
+        <label>帰る日<input type="date" max="9999-12-31" value={c.end?.slice(0, 10) ?? ''} onChange={e => { moved.current = null; nights.current = null; setDates(c.start?.slice(0, 10) || e.target.value, e.target.value) }} /></label>
       </div>
+      {past && <p className="err" role="status">出発日（{fmtStart}）は過ぎています。{stay !== null && `出発日を選び直すと、${fmtNights(stay)}のまま、帰る日も動きます。`}</p>}
       {c.start && !timeDetail && <p className="note">{c.startBasis === 'home' ? `家を出る ${c.start.slice(11, 16)}` : `玄関口に着く ${c.start.slice(11, 16)}`}・{c.end ? (c.endBasis === 'home' ? `家に着く ${c.end.slice(11, 16)}` : `玄関口を出る ${c.end.slice(11, 16)}`) : ''}{usualTime ? '（いつもの時刻）' : ''} <button className="link small" onClick={() => setTimeDetail(true)}>時刻を細かく指定</button></p>}
       {(timeDetail || !c.start) && <><div className="grid2">
         <div>
@@ -213,14 +227,14 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
             <button className={c.startBasis !== 'home' ? 'on' : ''} onClick={() => upd({ startBasis: 'gateway' })}>玄関口に着く</button>
             <button className={c.startBasis === 'home' ? 'on' : ''} onClick={() => upd({ startBasis: 'home', homeTravelEst: null })}>家を出る</button>
           </div>
-          <label>{c.startBasis === 'home' ? '家を出る日時' : '玄関口に着く日時'}<input type="datetime-local" value={c.start ?? ''} onChange={e => { setTimeDetail(true) /* 打っている途中で欄を畳まない */; upd({ start: str(e.target.value) }) }} /></label>
+          <label>{c.startBasis === 'home' ? '家を出る日時' : '玄関口に着く日時'}<input type="datetime-local" value={c.start ?? ''} onChange={e => { setTimeDetail(true) /* 打っている途中で欄を畳まない */; nights.current = null; upd({ start: str(e.target.value) }) }} /></label>
         </div>
         <div>
           <div className="seg small">
             <button className={c.endBasis !== 'home' ? 'on' : ''} onClick={() => upd({ endBasis: 'gateway' })}>玄関口を出る</button>
             <button className={c.endBasis === 'home' ? 'on' : ''} onClick={() => upd({ endBasis: 'home', homeTravelEst: null })}>家に着く</button>
           </div>
-          <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => { setTimeDetail(true); moved.current = null; upd({ end: str(e.target.value) }) }} /></label>
+          <label>{c.endBasis === 'home' ? '家に着く日時' : '玄関口を出る日時'}<input type="datetime-local" value={c.end ?? ''} onChange={e => { setTimeDetail(true); moved.current = null; nights.current = null; upd({ end: str(e.target.value) }) }} /></label>
         </div>
       </div>
       {(c.startBasis === 'home' || c.endBasis === 'home') && <label>家⇄玄関口の片道の所要時間（分）<input type="number" min={0} value={c.homeTravelMin ?? ''} onChange={e => upd({ homeTravelMin: Math.round(Number(e.target.value)) > 0 ? Math.round(Number(e.target.value)) : null, homeTravelEst: null })} placeholder="空欄なら目安を自動で調べます" /></label>}
@@ -280,9 +294,14 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         <h1>この内容で作ります</h1>
         {problem && <p className="err">{problem}</p>}
         {gwWait && <p className="note">玄関口を選び終わると作れます。「1. 行き先」で玄関口を自分で決めれば、待たずに作れます。</p>}
+        {(past || redate) && <div className={past ? 'box warn-box' : 'box'}>
+          <p role="status">{past ? `出発日（${fmtStart}）は過ぎています。` : `${fmtSpan(c.start, c.end)}${stay !== null ? `・${fmtNights(stay)}` : ''} で作ります。`}</p>
+          <label>出発日を選び直す{stay !== null && `（${fmtNights(stay)}のまま、帰る日も動きます）`}<input type="date" max="9999-12-31" value={c.start?.slice(0, 10) ?? ''} onFocus={() => { holdNights(); setRedate(true) }} onChange={e => setStartDate(e.target.value)} /></label>
+          {past && <p className="note">行った旅を「記録」に残すためなら、このまま作れます。</p>}
+        </div>}
         <dl className="summary">
           <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => onStep(0)}>変える</button></dd>
-          <dt>日程</dt><dd>{[c.start || c.end ? `${fmtD(c.start)}〜${fmtD(c.end)}` : '未定', c.start && (c.startBasis === 'home' ? `家を${c.start.slice(11, 16)}に出る` : `玄関口に${c.start.slice(11, 16)}着`), c.end && (c.endBasis === 'home' ? `家に${c.end.slice(11, 16)}着` : `玄関口を${c.end.slice(11, 16)}発`)].filter(Boolean).join('・')} <button className="link small" onClick={() => onStep(1)}>変える</button></dd>
+          <dt>日程</dt><dd>{[c.start || c.end ? fmtSpan(c.start, c.end) : '未定', c.start && (c.startBasis === 'home' ? `家を${c.start.slice(11, 16)}に出る` : `玄関口に${c.start.slice(11, 16)}着`), c.end && (c.endBasis === 'home' ? `家に${c.end.slice(11, 16)}着` : `玄関口を${c.end.slice(11, 16)}発`)].filter(Boolean).join('・')} <button className="link small" onClick={() => onStep(1)}>変える</button></dd>
           <dt>移動</dt><dd>{({ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' } as Record<string, string>)[c.mode ?? ''] ?? 'おまかせ'}・{c.pace ? PACE_LIMITS[c.pace].label : 'ペースおまかせ'}</dd>
           <dt>希望</dt><dd>{c.wishes.length ? c.wishes.map(w => `${PRI.find(p => p.v === w.priority)!.label}：${w.text}`).join('、') : 'おまかせ'} <button className="link small" onClick={() => onStep(2)}>変える</button></dd>
         </dl>
@@ -302,7 +321,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         {step === 3 && <button onClick={async () => { const n = prompt('この条件の名前'); if (n) { await savePreset({ id: newId(), name: n, conditions: c, savedAt: new Date().toISOString() }); setPresets(await listPresets()) } }}>よく使う条件に保存</button>}
         {step < 3
           ? <button className="primary" disabled={!canNext} onClick={() => onStep(step + 1)}>{step === 0 && !c.areaIds.length ? '行き先を選んでください' : '次へ'}</button>
-          : <button className="primary" disabled={!c.areaIds.length || !!problem || gwWait} onClick={() => onStart({ name: name || chosenAreas.map(a => a.name).join('・') || '旅行', conditions: c, withEvents })}>{gwWait ? '玄関口を選択中…' : 'プランを作る'}</button>}
+          : <button className="primary" disabled={!c.areaIds.length || !!problem || gwWait} onClick={start}>{gwWait ? '玄関口を選択中…' : 'プランを作る'}</button>}
       </div>
     </section>
   )

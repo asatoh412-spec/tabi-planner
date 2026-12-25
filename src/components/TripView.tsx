@@ -9,7 +9,7 @@ import { isEnter } from '../lib/key'
 import Icon from './Icon'
 import { KIND, LEGMODE } from '../lib/words'
 import { CHECKIN_BY, PACE_LIMITS, coordOf, dayMove, dropStaleTransit, homeArrive, legMin, nameOf, rideMin, scheduleAndValidate, showTime, showsLeg } from '../lib/schedule'
-import { fmtDate, fromMin, jst, shiftTime, toMin } from '../lib/time'
+import { fmtDate, fmtSpan, fromMin, jst, shiftTime, toMin } from '../lib/time'
 import { END, doneStops, followEdit, forecast, loadMark, remakeToday, startFromNow, storeMark, todayOf, type Mark, type Row } from '../lib/today'
 import { bookingLinks, transitLinks } from '../lib/transit'
 import { normalizeConditions, type Conditions, type Day, type LatLng, type Leg, type MapArea, type Plan, type Stop, type Trip, type Wish } from '../types'
@@ -118,7 +118,7 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
       </div>}
       <button className="link" onClick={onBack}>← 旅行一覧</button>
       <h1>{trip.name}</h1>
-      <p className="note">{plan ? `${fmtDate(plan.days[0].date)}〜${fmtDate(plan.days.at(-1)!.date)}・` : ''}{PACE_LIMITS[c.pace ?? 'standard'].label}・{{ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' }[c.mode ?? 'walk_transit']}</p>
+      <p className="note">{plan ? `${fmtSpan(plan.days[0].date, plan.days.at(-1)!.date)}・` : ''}{PACE_LIMITS[c.pace ?? 'standard'].label}・{{ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' }[c.mode ?? 'walk_transit']}</p>
 
       <TimeEditor trip={trip} busy={!!busy} onFull={cc => onRegenerate(cc, trip.name)} onApply={c2 => run('時刻を変えて計算し直しています', async () => {
         const s = await getSettings()

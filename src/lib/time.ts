@@ -15,6 +15,19 @@ export const daysBetween = (a: string, b: string) => {
 }
 const W = ['日', '月', '火', '水', '木', '金', '土']
 export const fmtDate = (date: string) => { const [, m, d] = date.split('-').map(Number); return `${m}/${d}（${W[dow(date)]}）` }
+/** 期間。年は、今年と違うときだけ付ける。帰る日は、出発日と年が変わるときに付ける */
+export const fmtSpan = (from?: string | null, to?: string | null, now = today()) => {
+  const f = (d: string | null | undefined, year: string) => (d ? `${d.slice(0, 4) === year ? '' : `${Number(d.slice(0, 4))}/`}${fmtDate(d.slice(0, 10))}` : '未定')
+  return `${f(from, now.slice(0, 4))}〜${f(to, (from ?? now).slice(0, 4))}`
+}
+/** 出発日が過ぎているか（日本時間。きょう出発は過ぎていない） */
+export const isPast = (start: string | null | undefined, now = today()) => !!start && start.slice(0, 10) < now
+/** 何泊か。日付が揃わない・前後が逆なら null */
+export const nightsOf = (start?: string | null, end?: string | null) => {
+  const n = start && end ? Math.round((Date.parse(end.slice(0, 10)) - Date.parse(start.slice(0, 10))) / 864e5) : -1
+  return n >= 0 ? n : null
+}
+export const fmtNights = (n: number) => (n ? `${n}泊${n + 1}日` : '日帰り')
 /** 保存してある時点（UTCのISO形式）を日本時間の 'YYYY-MM-DD HH:mm' にする。そのまま切り出すと9時間ずれ、朝は日付も前の日になる */
 export const jst = (iso: string) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')
 export const today = () => jst(new Date().toISOString()).slice(0, 10)

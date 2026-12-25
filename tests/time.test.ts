@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import { checkOpen } from '../src/lib/hours'
-import { addDays, daysBetween, dow, fmtDate, fromMin, jst, toMin } from '../src/lib/time'
+import { addDays, daysBetween, dow, fmtDate, fmtNights, fmtSpan, fromMin, isPast, jst, nightsOf, today, toMin } from '../src/lib/time'
 import { showTime } from '../src/lib/schedule'
 import { bookingLinks, transitLinks } from '../src/lib/transit'
 
@@ -10,6 +10,29 @@ test('時刻と分の変換', () => {
   assert.equal(fromMin(545), '09:05')
   assert.equal(fromMin(1470), '24:30')
   assert.equal(fromMin(479.6), '08:00') // 端数の丸めで「07:60」にしない
+})
+test('過ぎた出発日：日本時間の日付で見る。きょう出発は過ぎていない。日付が変わる直前と直後', () => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-05-01T14:59:59.999Z') }) // 日本時間 5/1 23:59:59
+  try {
+    assert.equal(today(), '2027-05-01')
+    assert.deepEqual(['2027-04-30T23:59', '2027-05-01T07:00', '2027-05-02T00:00', null].map(s => isPast(s)), [true, false, false, false])
+    mock.timers.setTime(Date.parse('2027-05-01T15:00:00Z')) // 5/2 0:00
+    assert.deepEqual([today(), isPast('2027-05-01T07:00'), isPast('2027-05-02T07:00')], ['2027-05-02', true, false])
+    mock.timers.setTime(Date.parse('2027-05-01T22:00:00Z')) // 5/2 7:00（世界標準時ではまだ 5/1）
+    assert.equal(isPast('2027-05-01'), true)
+    // 年をまたぐ旅（12/31〜1/2）
+    mock.timers.setTime(Date.parse('2026-12-31T14:59:00Z'))
+    assert.deepEqual([isPast('2026-12-31T07:00'), fmtSpan('2026-12-31T07:00', '2027-01-02T21:00')], [false, '12/31（木）〜2027/1/2（土）'])
+    mock.timers.setTime(Date.parse('2026-12-31T15:00:00Z'))
+    assert.deepEqual([isPast('2026-12-31T07:00'), fmtSpan('2026-12-31', '2027-01-02')], [true, '2026/12/31（木）〜2027/1/2（土）'])
+  } finally { mock.timers.reset() }
+})
+test('期間と泊数：年は今年と違うときだけ出す。泊数は年末・うるう日・時刻に左右されない', () => {
+  assert.equal(fmtSpan('2027-05-01', '2027-05-05', '2027-02-10'), '5/1（土）〜5/5（水）')
+  assert.equal(fmtSpan('2027-05-01', '2027-05-05', '2028-02-10'), '2027/5/1（土）〜5/5（水）')
+  assert.equal(fmtSpan('2027-05-01', null, '2027-02-10'), '5/1（土）〜未定')
+  assert.deepEqual([nightsOf('2026-12-31T07:00', '2027-01-02T21:00'), nightsOf('2028-02-28T21:00', '2028-03-01T07:00'), nightsOf('2027-05-01', '2027-05-01'), nightsOf('2027-05-02', '2027-05-01'), nightsOf('2027-05-01', null)], [2, 2, 0, null, null])
+  assert.deepEqual([fmtNights(0), fmtNights(2)], ['日帰り', '2泊3日'])
 })
 test('日付の足し算と日数（月末・年末・うるう日）', () => {
   assert.equal(addDays('2026-12-31', 1), '2027-01-01')

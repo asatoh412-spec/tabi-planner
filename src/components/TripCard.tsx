@@ -1,7 +1,7 @@
 /// <reference types="google.maps" />
 import { useEffect, useRef } from 'react'
 import { getSettings } from '../db'
-import { fmtDate } from '../lib/time'
+import { fmtNights, fmtSpan } from '../lib/time'
 import type { MapArea, Trip } from '../types'
 import { loadGoogleMaps } from './Maps'
 
@@ -31,7 +31,7 @@ export default function TripCard({ trip, areas, onOpen, onDelete }: { trip: Trip
     <div ref={div} className="trip-map">{!mine.length && <span className="note">地図なし</span>}</div>
     <div className="trip-info">
       <b className="trip-name">{trip.name}</b>
-      <span className="trip-dates">{p ? `${fmtDate(p.days[0].date)}〜${fmtDate(p.days.at(-1)!.date)}・${nights ? `${nights}泊${nights + 1}日` : '日帰り'}` : '案なし'}</span>
+      <span className="trip-dates">{p ? `${fmtSpan(p.days[0].date, p.days.at(-1)!.date)}・${fmtNights(nights)}` : '案なし'}</span>
       <span className="note">{mine.map(a => a.name).join('・')}</span>
       <span className="trip-badges">{trip.adoptedPlanId && <span className="badge">採用済み</span>}<span className="note">{trip.plans.length}案</span>{p?.status === 'conflict' && <span className="badge warn">要対応</span>}</span>
     </div>
