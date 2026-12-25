@@ -17,7 +17,7 @@ export const CHECKIN_BY = '19:00'
 
 /** 2日目以降に宿を出る、いつもの時刻 */
 export const dayStart = (c: Conditions) => (c.pace === 'relaxed' ? '10:00' : '09:00')
-/** 帰る日に宿を早く出るのは、この時刻まで（玄関口を出るのがもっと早い日は、その1時間前まで）。それでも間に合わないのは宿が遠すぎるので、指摘に任せる */
+/** 帰る日に宿を早く出るのは、この時刻まで。発車の時刻が分かっている便には、もっと早くても合わせる（玄関口を出るのがもっと早い日は、その1時間前まで）。それでも間に合わないのは宿が遠すぎるので、指摘に任せる */
 const EARLIEST = '07:00'
 
 /** 最終日の帰りの区間（最後の立ち寄り先→玄関口）の便に間に合わないときの印（missed の stopId に使う） */
@@ -214,8 +214,8 @@ function earlyStart(day: Day & { missed: unknown[] }, c: Conditions): string | n
   const leg = day.returnLeg
   if (!leg || day.stops.length || (day.slackMinutes >= 15 && !day.missed.length)) return null
   const end = toMin(day.endTime), tin = leg.mode === 'train' ? day.returnTransit : undefined
-  const want = tin ? (tin.depart ? toMin(tin.depart) : toMin(tin.arrive) - leg.minutes) : end - 30 - leg.minutes
-  const t = Math.max(Math.floor(want / 5) * 5, Math.min(toMin(EARLIEST), end - 60), 0)
+  const want = tin ? toMin(tin.arrive) - leg.minutes : end - 30 - leg.minutes
+  const t = tin?.depart ? toMin(tin.depart) : Math.max(Math.floor(want / 5) * 5, Math.min(toMin(EARLIEST), end - 60), 0)
   return t < toMin(dayStart(c)) ? fromMin(t) : null
 }
 

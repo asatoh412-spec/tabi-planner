@@ -86,14 +86,19 @@ export default function App() {
   const [making, setMaking] = useState<string[]>([])
   const [failed, setFailed] = useState('')
   const [rev, setRev] = useState(0)
+  // 作成中にほかの画面へ移っている間に保存できなかった旅行（費用がかかっているので捨てず、一覧から保存し直せるようにする）
+  const [unsaved, setUnsaved] = useState<Unsaved[]>([])
   const isMaking = (d: { conditions: Conditions }) => making.includes(JSON.stringify(d.conditions))
   // 画面の移り変わり。端末の「戻る」・ブラウザーの戻るでも、1つ前の画面に戻る
   const form = useRef(0)
-  const { view, push, replace, backTo } = useNav<View>(() => (new URLSearchParams(location.search).get('tab') === 'records' ? { k: 'records' } : { k: 'trips' }), (v, back) => {
+  const { view, push, replace, backTo } = useNav<View>(() => (new URLSearchParams(location.search).get('tab') === 'records' ? { k: 'records' } : { k: 'trips' }), (v, back): boolean => {
     // 予定の画面からは「← 旅行一覧」と同じく一覧へ。作っている間に戻るときも一覧へ（条件の画面に戻すと、同じものを二重に作れてしまう）
     if (back && (view.k === 'trip' || (view.k === 'gen' && isMaking(view.req)))) return v.k === 'trips'
     // 作る画面は、開くと作り始めるので、履歴からは出さない。条件の画面は、その控えが残っているときだけ
-    return v.k === 'gen' ? false : v.k === 'new' ? v.form === form.current && !!draft && !isMaking(draft) : true
+    if (v.k !== 'new') return v.k !== 'gen'
+    if (v.form !== form.current || !draft || isMaking(draft) || (v.step && !draft.conditions.areaIds?.length)) return false
+    // ほかの画面にいる間に作れなかった・保存できなかったときは、知らせの出る一覧へ（知らせの無い条件の画面から、もう一度作ってしまわないように）
+    return view.k === 'new' || view.k === 'gen' || !(failed || unsaved.some(u => JSON.stringify(u.req.conditions) === JSON.stringify(draft.conditions)))
   }, canLeave)
   const home = () => { if (!backTo(v => v.k === 'trips')) push({ k: 'trips' }) }
   const back = () => { backTo(() => true) }
@@ -117,8 +122,6 @@ export default function App() {
     setDraftState(d => (same(d) ? null : d)) // 端末の控えが書けなくても、画面の控えは消す
     try { const t = localStorage.getItem('tabi-draft'); if (t && same(JSON.parse(t))) localStorage.removeItem('tabi-draft') } catch { /* 残っていても困らない */ }
   }, [])
-  // 作成中にほかの画面へ移っている間に保存できなかった旅行（費用がかかっているので捨てず、一覧から保存し直せるようにする）
-  const [unsaved, setUnsaved] = useState<Unsaved[]>([])
   const onUnsaved = useCallback((u: Unsaved) => setUnsaved(us => [...us, u]), [])
   const saveAgain = useCallback(async (u: Unsaved) => {
     await saveTrip(u.trip)
@@ -145,7 +148,7 @@ export default function App() {
       {!online && <div className="offline no-print">オフラインです（このアプリはオンラインで使います）</div>}
       {problem && <div className="err page no-print db-problem" role="alert">{problem} <button className="small" onClick={() => { clearDbProblem(); setProblem('') }}>閉じる</button></div>}
       <main>
-        {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} unsaved={unsaved} saveAgain={saveAgain} open={id => push({ k: 'trip', id })} create={async () => { if (!await mayDropDraft()) return; setFailed(''); openForm(null) }} draft={draft && isMaking(draft) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => openForm(draft)} />}
+        {view.k === 'trips' && <Trips key={rev} making={making.length > 0} failed={failed} unsaved={unsaved} saveAgain={saveAgain} open={id => push({ k: 'trip', id })} create={async () => { if (!await mayDropDraft()) return; setFailed(''); openForm(null) }} draft={draft && isMaking(draft) ? null : draft /* 作成中のものを二重に作らないよう、終わるまで戻るボタンを出さない */} resume={() => { setFailed(''); openForm(draft) }} />}
         {view.k === 'new' && <ConditionsForm key={view.form} initial={draft ?? undefined} step={view.step} onStep={k => goStep(view.form, view.step, k)} onDraft={setDraft} onStart={req => push({ k: 'gen', req })} />}
         {view.k === 'gen' && <Generating req={view.req} onDone={onDone} onSaved={onSaved} onMaking={onMaking} onFailed={setFailed} onUnsaved={onUnsaved} onCancel={back} />}
         {view.k === 'trip' && <TripView tripId={view.id} onBack={home} onRegenerate={async (c, name) => { if (!await mayDropDraft({ name, conditions: c })) return; const t = await getTrip(view.id); openForm({ name, conditions: c, withEvents: true, ...(t && { from: chosen(t.name, t.conditions) }) }) }} />}
@@ -156,7 +159,7 @@ export default function App() {
       </main>
       <nav className="tabs no-print">
         {([['trips', '旅行'], ['records', '記録'], ['settings', '設定']] as const).map(([k, l]) =>
-          <button key={k} className={tab === k ? 'on' : ''} onClick={() => { if (k !== view.k && canLeave()) { if (k === 'trips') home(); else push({ k }) } }}>{l}</button>)}
+          <button key={k} className={tab === k ? 'on' : ''} onClick={() => { if (k !== view.k && canLeave()) { if (k === 'trips') home(); else if (!backTo(v => v.k === k && !('sub' in v)) /* 通ってきたタブなら、履歴を伸ばさずに戻る */) push({ k }) } }}>{l}</button>)}
       </nav>
     </div>
   )

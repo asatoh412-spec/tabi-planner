@@ -55,6 +55,7 @@ export function useNav<V>(first: () => V, ok: (v: V, back: boolean) => boolean, 
     addEventListener('popstate', onPop)
     if (!started) {
       started = true
+      history.scrollRestoration = 'manual' // 戻ったあとにブラウザーが前の位置へ動かすと、上に出した知らせが見えなくなる
       // 読み込み直すと画面の中身は残らず、最初の画面から始まる。履歴も最初の位置に戻す（残すと、何度戻っても画面が変わらない）
       if (history.state?.tabi > 0) nav.move(-history.state.tabi)
       else history.replaceState({ tabi: 0 }, '')

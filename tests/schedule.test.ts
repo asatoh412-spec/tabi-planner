@@ -137,6 +137,7 @@ test('最終日に立ち寄り先が無く、9時に出ると帰りに間に合�
   assert.deepEqual((await run('09:40', [stop('c')])).r[0], '09:00') // 立ち寄り先がある日は変えない
   assert.deepEqual((await run('09:40', [], {}, 1)).r[0], '09:00') // 日帰りの始まりは、使う人が決めた時刻
   assert.deepEqual((await run('10:00', [], { returnTransit: { depart: '08:20', arrive: '09:30' } })).r, ['08:20', 30]) // 調べた便に間に合わせる
+  assert.deepEqual((await run('10:00', [], { returnTransit: { depart: '06:23', arrive: '07:40' } })).r[0], '06:23') // 7時より前の便でも
   // 帰りの時刻を遅くし直したら、いつもの時刻に戻る
   const again = await scheduleAndValidate(settings, early.c, { ...early.p, days: early.p.days.map((d, i) => (i ? { ...d, endTime: '17:00' } : d)) })
   assert.equal(again.days[1].startTime, '09:00')
