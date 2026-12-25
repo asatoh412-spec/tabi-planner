@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dropStaleTransit, legMin, scheduleAndValidate, showsLeg } from '../src/lib/schedule'
+import { dropStaleTransit, homeArrive, legMin, scheduleAndValidate, showsLeg } from '../src/lib/schedule'
 import { conditions, day, fakeFetch, place, plan, settings, stop } from './helpers'
 
 const texts = (p: { issues: { text: string }[] }) => p.issues.map(x => x.text).join('\n')
@@ -22,6 +22,25 @@ test('公共交通の推定区間のあとは「推定」になり、調べた�
   assert.equal(est.stops[1].approx, true)
   const fixed = (await run({ depart: '09:10', arrive: '10:00' })).days[0]
   assert.deepEqual([fixed.stops[0].arrive, fixed.stops[0].approx, fixed.stops[1].approx], ['10:00', false, false])
+})
+test('調べた便の時刻：移動の合計と「離れすぎ」の指摘も、目安ではなく便の時刻で計算する。発車が無ければ目安のまま', async () => {
+  fakeFetch(); place('far', 20); place('air', 100)
+  const run = async (transitIn?: { depart?: string; arrive: string }, returnTransit?: { depart?: string; arrive: string }, id = 'far') => scheduleAndValidate(settings, conditions(), plan([day('2027-02-06', [stop(id, 60, { transitIn })], { returnTransit, endTime: '23:50' })]))
+  const sum = async (...a: Parameters<typeof run>) => (await run(...a)).days[0].moveMinutes
+  assert.equal(await sum(), 62 * 2)
+  assert.equal(await sum({ depart: '09:10', arrive: '10:00' }), 50 + 62)
+  assert.equal(await sum({ depart: '09:10', arrive: '10:00' }, { depart: '23:50', arrive: '00:20' }), 50 + 30)
+  assert.equal(await sum({ arrive: '10:00' }), 62 * 2)
+  const air = { depart: '09:30', arrive: '10:40' }
+  assert.match(texts(await run(air, undefined, 'air')), /1回の移動が270分/) // 帰りはまだ目安
+  assert.doesNotMatch(texts(await run(air, { depart: '15:00', arrive: '16:10' }, 'air')), /1回の移動が/)
+  assert.match(texts(await run({ depart: '09:30', arrive: '13:00' }, undefined, 'far')), /1回の移動が210分/)
+})
+test('家に着く時刻：家を基準にしたときだけ、この案の玄関口を出る時刻から出す', () => {
+  const d = day('2027-02-06', [], { endTime: '15:00' }), end = '2027-02-06T21:00'
+  assert.equal(homeArrive(conditions({ end, endBasis: 'home', homeTravelMin: 120 }), d), '17:00')
+  assert.equal(homeArrive(conditions({ end, endBasis: 'home' }), d), '21:00')
+  assert.equal(homeArrive(conditions({ end, endBasis: 'gateway', homeTravelMin: 120 }), d), undefined)
 })
 test('間に合わない便は破綻にする（発車だけでなく、到着だけを入れたときも）', async () => {
   fakeFetch(); place('n', 1); place('far', 20)
@@ -62,7 +81,7 @@ test('公共交通：徒歩も車も経路が無い区間に、根拠のない�
 test('区間の表示：時間が分からない区間を隠さず、調べた便があれば「不明」と並べない', () => {
   const lost = { mode: 'train' as const, minutes: 0 }, t = { depart: '09:10', arrive: '10:00' }
   assert.deepEqual([showsLeg({ mode: 'car', minutes: 0 }), showsLeg({ mode: 'walk', minutes: 0, meters: 0 }), showsLeg({ mode: 'car', minutes: 5, meters: 900 }), showsLeg(lost)], [true, false, true, true])
-  assert.deepEqual([legMin(lost), legMin(lost, t), legMin({ mode: 'car', minutes: 0 }, t), legMin({ mode: 'train', minutes: 88, estimated: true }, t)], ['時間は不明', '', '時間は不明', '約88分'])
+  assert.deepEqual([legMin(lost), legMin(lost, t), legMin({ mode: 'car', minutes: 0 }, t), legMin({ mode: 'train', minutes: 88, estimated: true }, t), legMin({ mode: 'train', minutes: 88, estimated: true }, { arrive: '10:00' }), legMin(lost, { arrive: '10:00' })], ['時間は不明', '50分', '時間は不明', '50分', '約88分', ''])
 })
 test('同じ場所が2回入っていたら、計算し直しても破綻として残る', async () => {
   fakeFetch(); place('a', 1); place('h', 1.5)

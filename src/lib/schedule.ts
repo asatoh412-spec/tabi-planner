@@ -60,8 +60,18 @@ async function makeLeg(s: Settings, c: Conditions, a: LatLng, b: LatLng, aName: 
 export const noRoute = (l: Leg) => !l.estimated && l.meters === undefined
 /** 予定の一覧に出す区間か。すぐ隣（0分）は出さないが、時間が分からない区間は隠さない */
 export const showsLeg = (l: Leg) => l.minutes > 0 || l.mode === 'train' || noRoute(l)
+/** 調べた便の、発車から到着までの分数（到着が発車より早ければ翌日の到着）。発車が入っていなければ分からない */
+export const rideMin = (l: Leg, transit?: Stop['transitIn']) => (l.mode === 'train' && transit?.depart ? (toMin(transit.arrive) - toMin(transit.depart) + 24 * 60) % (24 * 60) : undefined)
+/** 移動にかかる分数。調べた便があれば、目安ではなく便の時刻から出す */
+const legTime = (l: Leg, transit?: Stop['transitIn']) => rideMin(l, transit) ?? l.minutes
+/** その日の区間と、入っている便の時刻（宿・帰りの玄関口まで） */
+const legsOf = (d: Day): [Leg, Stop['transitIn']][] => [...d.legs.map((l, i): [Leg, Stop['transitIn']] => [l, d.stops[i]?.transitIn]), ...(d.lodgingLeg ? [[d.lodgingLeg, d.lodging?.transitIn] as [Leg, Stop['transitIn']]] : []), ...(d.returnLeg ? [[d.returnLeg, d.returnTransit] as [Leg, Stop['transitIn']]] : [])]
+/** その日の移動の合計（分） */
+export const dayMove = (d: Day) => legsOf(d).reduce((a, [l, t]) => a + legTime(l, t), 0)
+/** 家に着く時刻。玄関口を出る時刻から出す（「早めに帰る」は案ごとなので、条件の時刻とは違うことがある） */
+export const homeArrive = (c: Conditions, last: Day) => { const m = c.homeTravelMin ?? c.homeTravelEst; return c.endBasis !== 'home' || !c.end ? undefined : m ? showTime(fromMin(toMin(last.endTime) + m)) : c.end.slice(11, 16) }
 /** 区間の分数。経路が見つからない区間は「0分」と出さない。調べた便の時刻が入っていれば、「不明」とも出さない（空） */
-export const legMin = (l: Leg, transit?: Stop['transitIn']) => (!noRoute(l) ? `${l.estimated ? '約' : ''}${l.minutes}分` : l.mode === 'train' && transit ? '' : '時間は不明')
+export const legMin = (l: Leg, transit?: Stop['transitIn']) => (rideMin(l, transit) !== undefined ? `${rideMin(l, transit)}分` : !noRoute(l) ? `${l.estimated ? '約' : ''}${l.minutes}分` : l.mode === 'train' && transit ? '' : '時間は不明')
 
 /** 区間を進める。使用者が乗換案内で調べた時刻があればそれを使い、推定区間のあとは「頃」扱いにする */
 function advance(t: number, approx: boolean, leg: Leg, fixed?: { depart?: string; arrive: string }) {
@@ -86,12 +96,11 @@ export async function scheduleDay(s: Settings, c: Conditions, day: Day, isLast: 
   const legs: Leg[] = []
   const stops: Stop[] = []
   const missed: { stopId: string; at: string }[] = []
-  let walkMeters = 0, moveMinutes = 0
+  let walkMeters = 0
   const go = async (st: Stop) => {
     const here = coordOf(st)
     const leg = here ? await makeLeg(s, c, prev, here, prevName, nameOf(st), day.date, fromMin(t)) : { mode: 'walk' as const, minutes: 0 }
     if (leg.mode === 'walk') walkMeters += leg.meters ?? 0
-    moveMinutes += leg.minutes
     const a = advance(t, approx, leg, leg.mode === 'train' ? st.transitIn : undefined)
     if (a.missed) missed.push({ stopId: st.id, at: a.missed })
     t = a.t; approx = a.approx
@@ -108,7 +117,6 @@ export async function scheduleDay(s: Settings, c: Conditions, day: Day, isLast: 
   }
   if (isLast && c.origin) {
     returnLeg = await makeLeg(s, c, prev, c.origin.coord, prevName, c.origin.label, day.date, fromMin(t))
-    moveMinutes += returnLeg.minutes
     if (returnLeg.mode === 'walk') walkMeters += returnLeg.meters ?? 0
     // 帰りの区間も、使用者が調べた時刻があればそれを使う（ほかの区間の transitIn と同じ扱い）
     const a = advance(t, approx, returnLeg, returnLeg.mode === 'train' ? day.returnTransit : undefined)
@@ -117,7 +125,8 @@ export async function scheduleDay(s: Settings, c: Conditions, day: Day, isLast: 
     returnApprox = a.approx
   }
   const end = lodging ? Math.min(toMin(day.endTime), toMin(CHECKIN_BY)) : toMin(day.endTime)
-  return { ...day, stops, legs, returnLeg, returnApprox, lodging, lodgingLeg, walkMeters, moveMinutes, slackMinutes: end - t, missed }
+  const next = { ...day, stops, legs, returnLeg, returnApprox, lodging, lodgingLeg, walkMeters, slackMinutes: end - t }
+  return { ...next, moveMinutes: dayMove(next), missed }
 }
 
 export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: number; stopId: string; at: string }[] = []): { issues: Issue[]; wishHits: Record<string, boolean> } {
@@ -134,8 +143,8 @@ export function validatePlan(c: Conditions, plan: Plan, missed: { dayIndex: numb
       issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：${what}${-d.slackMinutes}分遅い` })
     }
     // 1日の中の移動が3時間を超える区間は、範囲が離れすぎ（別の日・別の玄関口にすべき）
-    const longLegs = [...d.legs, d.lodgingLeg, d.returnLeg].filter((l): l is Leg => !!l && l.minutes > 180)
-    if (longLegs.length) issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：1回の移動が${Math.max(...longLegs.map(l => l.minutes))}分かかる区間がある（場所が離れすぎ。同じ日は近い場所でまとめる）` })
+    const longLegs = legsOf(d).map(([l, t]) => legTime(l, t)).filter(m => m > 180)
+    if (longLegs.length) issues.push({ dayIndex: i, kind: 'over_time', text: `${i + 1}日目：1回の移動が${Math.max(...longLegs)}分かかる区間がある（場所が離れすぎ。同じ日は近い場所でまとめる）` })
     // 経路が見つからない区間は0分で計算される（船でしか行けない島など）。黙って進めない
     const lost = [...d.legs.map((l, j) => [l, nameOf(d.stops[j]), d.stops[j].transitIn] as const), [d.lodgingLeg, d.lodging && nameOf(d.lodging), d.lodging?.transitIn] as const, [d.returnLeg, c.origin?.label, d.returnTransit] as const].filter(([l, , t]) => l && noRoute(l) && !(l.mode === 'train' && t) /* 調べた便の時刻が入っていれば、それで計算している */)
     for (const [, name] of lost) issues.push({ dayIndex: i, kind: 'other', text: `${i + 1}日目「${name}」への経路が見つからない（移動時間は0分で計算している。行き方を確かめる）` })
