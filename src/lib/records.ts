@@ -116,9 +116,9 @@ export async function tripHits<T extends TripLogItem>(tripId: string, items: T[]
       const { name, coord } = await look(x)
       if (!pref && coord) pref = await getPref(coord.lat, coord.lng)
       const p = data.find(d => d.code === pref)
-      // 前の保存でこの場所から付いた印は、名前の合わせ方が変わっても、付け替えも外しもしない
+      // 前の保存でこの場所から付いた印（ほかの旅行の印になっているものも）は、名前の合わせ方が変わっても、付け替えも外しもしない
       const old = p && name && log?.items.some(i => i.visited && i.placeId === x.placeId) ? p.spots.find(s => s.id === (spot === undefined ? matchSpot(name, p.spots)?.id : spot)) : undefined
-      const kept = old && recs.some(r => r.id === old.id && r.visited && r.fromTrip === tripId) ? old : undefined
+      const kept = old && recs.some(r => r.id === old.id && r.visited && r.fromTrip) ? old : undefined
       const hit = p && (kept ?? (name ? bestSpot(name, x.kind, p.spots) : p.spots.find(s => s.id === spot)))
       if (p && name) spot = hit?.id ?? null
       seen.push({ name, pref, spot })
@@ -208,13 +208,18 @@ export function matchSpot(placeName: string, list: { id: string; name: string }[
   const a = norm(placeName)
   return a.length < 2 ? undefined : list.find(s => overlap(a, s.name) > 0)
 }
-/** これから印を付ける名所。同じ名前を先に、無ければ長く重なるものを選ぶ。食事と宿は、店の名前が名所を含むだけのことがあるので、同じ名前だけ */
-export function bestSpot<T extends { id: string; name: string }>(placeName: string, kind: StopKind, list: T[]): T | undefined {
+/** これから印を付ける名所。同じ名前を先に、無ければ長く重なるものを選ぶ。食事と宿は、店の名前が名所を含むだけのことがあるので、同じ名前だけ。
+ * ただし、温泉地の名前で始まる宿（「和倉温泉 加賀屋」）はその温泉、「錦市場商店街」は「錦市場」とみなす */
+export function bestSpot<T extends { id: string; name: string; cat?: string }>(placeName: string, kind: StopKind, list: T[]): T | undefined {
   const a = norm(placeName)
   if (a.length < 2) return undefined
   const least = kind === 'meal' || kind === 'cafe' || kind === 'lodging' ? Infinity : 1
   let best: T | undefined, most = 0
-  for (const s of list) { const n = overlap(a, s.name); if (n >= least && n > most) { best = s; most = n } }
+  for (const s of list) { 
+    const n = overlap(a, s.name)
+    const same = least > 1 && partsOf(s.name).some(b => b.length >= 3 && ((kind === 'lodging' && s.cat === '温泉' && a.startsWith(b)) || a === b + '商店街'))
+    if ((n >= least || same) && n > most) { best = s; most = n }
+  }
   return best
 }
 

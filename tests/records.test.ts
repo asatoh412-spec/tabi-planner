@@ -184,6 +184,8 @@ test('これから付ける印：同じ名前・長く重なる方を先に選�
   const of = (name: string, code: number, kind: Parameters<typeof bestSpot>[1] = 'sight') => bestSpot(name, kind, l(code))?.name
   assert.deepEqual([of('青井阿蘇神社', 43), of('阿蘇神社', 43), of('国宝 青井阿蘇神社', 43), of('氷川神社', 11), of('筑波山神社 拝殿', 8), of('高知城 天守', 39)], ['青井阿蘇神社', '阿蘇神社', '青井阿蘇神社', '氷川神社（大宮）', '筑波山神社', '高知城'])
   assert.deepEqual([of('兼六園茶店 見本', 17, 'meal'), of('兼六園茶店 見本', 17, 'cafe'), of('ホテル兼六園前', 17, 'lodging'), of('兼六園', 17, 'meal'), of('兼六園 桂坂口', 17), of('園', 17)], [undefined, undefined, undefined, '兼六園', '兼六園', undefined])
+  // 温泉地の名前で始まる宿は、その温泉に泊まったことにする。「商店街」が付くだけのものも同じ所
+  assert.deepEqual([of('和倉温泉 加賀屋', 17, 'lodging'), of('有馬温泉 見本旅館', 28, 'lodging'), of('城崎温泉 見本屋', 28, 'lodging'), of('和倉温泉 見本食堂', 17, 'meal'), of('錦市場商店街', 26, 'meal')], ['和倉温泉', '有馬温泉', '城崎温泉', undefined, '錦市場'])
   const bad = (spots as PrefSpots[]).flatMap(p => p.spots.filter(s => ![s.name, ...(s.name.match(/[（(]([^）)]+)[）)]/)?.slice(1) ?? [])].every(n => n.length < 2 || [bestSpot(n, 'sight', p.spots)?.id].includes(s.id))).map(s => s.name))
   assert.deepEqual(bad, [])
 })
@@ -198,6 +200,7 @@ test('記録の保存し直し：前に付いた印は、合わせ方が変わ�
   }
   assert.deepEqual(await save('43:阿蘇神社', [mark()]), ['43:阿蘇神社', '43:阿蘇神社 true'])
   assert.deepEqual(await save(undefined, [mark()]), ['43:阿蘇神社', '43:阿蘇神社 true']) // 名所の ID の無い古い記録
+  assert.deepEqual((await save('43:阿蘇神社', [mark({ fromTrip: 'B' })]))[0], '43:阿蘇神社') // ほかの旅行の印になっている（つながりを消すと、その旅行の印が外れたときに一緒に消える）
   assert.deepEqual(await save(undefined, [], false), ['43:青井阿蘇神社', '43:青井阿蘇神社 true'])
   assert.deepEqual(await save('43:阿蘇神社', [mark({ visited: false })]), ['43:青井阿蘇神社', '43:阿蘇神社 false', '43:青井阿蘇神社 true']) // 県の画面で、手で外してあった
 })

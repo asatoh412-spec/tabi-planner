@@ -44,6 +44,8 @@ test('見頃の検索・後からの保存に失敗しても、見頃が無く�
 test('先の保存に失敗したら、見頃を入れてもう一度保存する。それも失敗したら、保存し直せるように見頃ごと残す', async () => {
   const a = setup({ saves: [false, true] }); await tick(); a.answer(ev); await a.done
   assert.deepEqual(a.log, ['保存失敗 見頃0', '検索', '保存 見頃1', '済み', '終わり'])
+  const c = setup({ saves: [false, true] }); await tick(); c.stop(); await c.done; c.answer(ev); await tick() // 待つのをやめて保存できたあとに、返事が来る
+  assert.deepEqual(c.log, ['保存失敗 見頃0', '検索', '保存 見頃0', '済み', '終わり', '足す t 1'])
   const b = setup({ saves: [false, false] }); await tick(); b.answer(ev); await b.done
   assert.deepEqual([b.log.at(-1), b.log.includes('済み'), b.trip.events.length], ['例外 空き容量', false, 1])
 })
