@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { getSettings, listAreas, newId, saveTrip } from '../db'
+import { addTripEvents, getSettings, listAreas, newId, saveTrip } from '../db'
 import { CostMeter, fetchEvents, gatherCandidates, generatePlan, timeProblem } from '../lib/generate'
+import { saveFirst } from '../lib/finish'
 import { ensureHomeTravel, ensureOrigin } from '../lib/geo'
 import type { Plan, Trip } from '../types'
 import type { StartRequest } from './ConditionsForm'
@@ -17,6 +18,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
   const [error, setError] = useState('')
   const started = useRef(false)
   const stop = useRef(false)
+  const stopWait = useRef(() => {}) // 見頃・イベントの返事を待つのをやめる
   const [stopping, setStopping] = useState(false)
   // できたのに端末に保存できなかった旅行（費用がかかっているので捨てず、保存し直せるようにする）
   const [unsaved, setUnsaved] = useState<Trip | null>(null)
@@ -35,6 +37,8 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
     const meter = new CostMeter()
     const progress = (m: string) => { setLog(l => [...l, m]); setCost(meter.summary()) }
     onMaking(req0, true)
+    let making = true
+    const made = () => { if (making) { making = false; onMaking(req0, false) } }
     ;(async () => {
       try {
         const s = await getSettings()
@@ -84,17 +88,18 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
           }
           setCost(meter.summary())
         }
-        let events: Trip['events'] = []
-        if (req.withEvents && !stop.current && !failed) {
-          progress('見頃・イベントを調べています')
-          try { events = await fetchEvents(s, areas, c, meter) } catch (e) { progress(`見頃・イベントの取得に失敗：${(e as Error).message}`) }
-        }
-        const trip: Trip = { id: newId(), name: req.name, conditions: c, plans, adoptedPlanId: null, events, createdAt: new Date().toISOString() }
-        try { await saveTrip(trip) } catch (e) {
+        const trip: Trip = { id: newId(), name: req.name, conditions: c, plans, adoptedPlanId: null, events: [], createdAt: new Date().toISOString() }
+        try {
+          await saveFirst(trip, {
+            events: req.withEvents && !stop.current && !failed ? () => fetchEvents(s, areas, c, meter) : undefined,
+            stopped: new Promise<void>(ok => { stopWait.current = ok }),
+            save: saveTrip, add: addTripEvents, progress,
+            onSaved: () => { onSaved(req0); made() }, // 保存できたら、見頃を待っている間も「作っています」とは出さない（もう一覧にある）
+          })
+        } catch (e) {
           if (!shown.current) { onUnsaved({ req: req0, trip, partial: failed }); return } // この画面はもう無いので、旅行一覧から保存し直せるようにする
           keep.current = { req: req0, trip, partial: failed }; setUnsaved(trip); throw e
         }
-        onSaved(req0)
         progress(`完了：${meter.summary()}`)
         if (failed && !shown.current) onFailed(`「${req.name}」：${failed}`)
         if (failed) setPartial({ id: trip.id, msg: failed })
@@ -102,7 +107,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
       } catch (e) {
         setError((e as Error).message)
         if (!shown.current) onFailed(`「${req.name}」のプランを作れませんでした：${(e as Error).message}`)
-      } finally { onMaking(req0, false) }
+      } finally { made() }
     })()
   }, [req, req0, onDone, onSaved, onMaking, onFailed, onUnsaved])
 
@@ -125,7 +130,7 @@ export default function Generating({ req: req0, onDone, onSaved, onMaking, onFai
           ? <><p className="err">{partial.msg}</p><button className="primary" onClick={() => onDone(partial.id)}>できた案を見る</button></>
           : needTravel
             ? <button onClick={onCancel}>条件に戻る</button>
-            : <button disabled={stopping} onClick={() => { stop.current = true; setStopping(true) }}>{stopping ? '今の案ができたら止めます' : '今の案で止める'}</button>}
+            : <button disabled={stopping} onClick={() => { stop.current = true; setStopping(true); stopWait.current() }}>{stopping ? '今の案ができたら止めます' : '今の案で止める'}</button>}
     </section>
   )
 }

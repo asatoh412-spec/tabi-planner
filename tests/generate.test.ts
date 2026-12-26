@@ -259,3 +259,35 @@ test('朝早く帰る最終日：宿から玄関口へ行くだけの日と伝�
   assert.deepEqual((await run('10:20', 'relaxed')).slice(0, 3), [1, '09:25', 0])
   assert.equal((await run('10:00'))[3], '09:00〜10:00') // 1時間あれば、今までどおり伝える
 })
+test('ほかの日を作り直しても、宿への調べた便を残す。宿か、その前の場所が替わったら消す', async () => {
+  for (const [id, km] of [['t1', 700], ['t2', 701], ['t3', 702], ['t4', 700.5], ['th', 700], ['tj', 700]] as const) place(id, km)
+  const transitIn = { depart: '17:10', arrive: '17:42' }, lodging = stop('th', 0, { kind: 'lodging', transitIn })
+  const run = async (di: number, hotel: string) => {
+    fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: `2027-02-0${6 + di}`, stops: [{ id: 't4', stayMin: 60, kind: 'sight' }] }] })
+      : u.includes('places') ? { body: { places: b.includedType ? [raw(hotel, 700)] : [raw('t4', 700.5)] } } : null)
+    const p = plan([day('2027-02-06', [stop('t1')], { lodging, lodgingArea: `${di}${hotel}` /* 宿の候補の控えを分ける */ }), day('2027-02-07', [stop('t2')]), day('2027-02-08', [stop('t3')])])
+    const r = await regenerateDay(settings, tripOf(p, conditions({ origin: { label: '駅', coord: at(700) } })), p, di, [{ ...area, center: at(700) }], new CostMeter(), none)
+    return [r.days[0].lodging?.placeId, r.days[0].lodging?.transitIn]
+  }
+  assert.deepEqual(await run(1, 'th'), ['th', transitIn])
+  assert.deepEqual(await run(1, 'tj'), ['tj', undefined])
+  assert.deepEqual(await run(0, 'th'), ['th', undefined])
+})
+test('1日だけ作り直すとき、玄関口は前の晩の宿ではなく駅と伝え、最終日かどうかも伝える。座標が消えていても取り直さない', async () => {
+  for (const [id, km] of [['g1', 800], ['g2', 801], ['g3', 802], ['gh', 800]] as const) place(id, km)
+  const ask = async (di: number, origin: ReturnType<typeof conditions>['origin']) => {
+    const calls = fakeFetch((u, b) => u.includes('anthropic') ? toolReply('submit_itinerary', { days: [{ date: `2027-02-0${6 + di}`, stops: [] }] }) : { body: u.includes('searchText') ? { places: b.includedType ? [raw('gh', 800)] : [raw('g1', 800)] } : raw('st', 800) })
+    const inn = { ...at(800), label: '前の晩の宿' }
+    const p = plan([day('2027-02-06', [stop('g1')], { startPoint: { ...at(800), label: '町（範囲の中心）' } }), day('2027-02-07', [stop('g2')], { startPoint: inn }), day('2027-02-08', [stop('g3')], { startPoint: inn })])
+    await regenerateDay(settings, tripOf(p, conditions({ origin })), p, di, [{ ...area, center: at(800) }], new CostMeter(), none)
+    const i = calls.findIndex(x => x.url.includes('anthropic')), text = String((calls[i].body.messages as { content: string }[])[0].content)
+    assert.equal(calls.slice(0, i).filter(x => /places\/st/.test(x.url)).length, 0)
+    return [text.match(/^玄関口（初日の到着・最終日の出発）：(.*)$/m)![1], text.match(/だけを作り直します。(.*)$/m)![1], /NaN/.test(text)]
+  }
+  const mid = '3日間のうちの2日目で、最終日ではない（玄関口には戻らず、宿で終わる）。', end = '3日間のうちの3日目で、最終日（玄関口に戻って終わる）。'
+  const st = { label: '中央駅', coord: at(800) }
+  assert.deepEqual(await ask(2, st), ['中央駅（47.2000,140.0000）', end, false])
+  assert.deepEqual(await ask(1, st), ['中央駅（47.2000,140.0000）', mid, false])
+  assert.deepEqual(await ask(2, { label: '中央駅', coord: { lat: NaN, lng: NaN }, source: 'google', placeId: 'st' }), ['中央駅', end, false])
+  assert.deepEqual(await ask(2, null), ['町（範囲の中心）（47.2000,140.0000）', end, false]) // 玄関口を決めずに作った旅行
+})

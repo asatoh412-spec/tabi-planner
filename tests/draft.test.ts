@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { chosen, draftHasInput } from '../src/lib/draft'
+import { chosen, draftHasInput, liveAngles } from '../src/lib/draft'
 import type { Conditions, MapArea, Trip } from '../src/types'
 import { conditions, settings } from './helpers'
 
@@ -26,4 +26,12 @@ test('入力中の控えに中身があるか：開いただけ・いつもの�
   const from = chosen(trip.name, trip.conditions)
   assert.equal(draftHasInput({ ...d, from }, st, [], []), false)
   assert.equal(draftHasInput({ ...d, from, conditions: { ...c, food: 'そば' } }, st, [], []), true)
+})
+test('作り分け：希望から消えた「○○を優先」と、必須が1つだけになったときの「○○を優先」は選ばない。ほかはそのまま', () => {
+  const w = (text: string, priority: 'must' | 'want' = 'must') => ({ id: text, text, priority })
+  const angles = ['バランス', '城を優先', '庭を優先']
+  assert.deepEqual(liveAngles({ angles, wishes: [w('城'), w('庭')] }), angles)
+  assert.deepEqual(liveAngles({ angles, wishes: [w('城'), w('寺')] }), ['バランス', '城を優先'])
+  assert.deepEqual(liveAngles({ angles, wishes: [w('城'), w('庭', 'want')] }), ['バランス'])
+  assert.deepEqual(liveAngles({ angles: ['城を優先'], wishes: [] }), [])
 })

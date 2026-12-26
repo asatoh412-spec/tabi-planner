@@ -49,7 +49,10 @@ export default function TripView({ tripId, onBack, onRegenerate }: { tripId: str
     // ほかのタブで変えたり消したりしたものを、この画面に戻ったときに読み直す（計算中は、終わったときの保存に任せる）
     const back = () => { if (document.visibilityState === 'visible' && !jobs.has(tripId)) load() }
     addEventListener('focus', back); document.addEventListener('visibilitychange', back)
-    return () => { off = true; removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+    // 作ったあとに調べ終わった見頃・イベント。予定は替えない（地図を読み込み直さないため）
+    const found = (e: Event) => { const { id, events } = (e as CustomEvent<{ id: string; events: Trip['events'] }>).detail; if (id === tripId) setTrip(t => t && { ...t, events }) }
+    addEventListener('tabi-trip-events', found)
+    return () => { off = true; removeEventListener('tabi-trip-events', found); removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
   }, [tripId])
 
   /**

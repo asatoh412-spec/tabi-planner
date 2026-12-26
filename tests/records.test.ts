@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, type Seen } from '../src/lib/records'
+import { bestSpot, matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, type Seen } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog, Wish } from '../src/types'
 import { conditions } from './helpers'
@@ -178,4 +178,26 @@ test('次の旅の条件：温泉と、残る希望に含まれる名前は除�
   const r = next([w('兼六園', 'p2'), w('金沢城 夜の庭', 'x'), w('妙立寺', 'y')])
   assert.deepEqual([r.out, r.conditions.angles], [['兼六園'], ['バランス', '金沢城 夜の庭を優先']])
   assert.deepEqual(next([w('兼六園', 'p2'), w('金沢城 夜の庭', 'x')]).conditions.angles, ['バランス']) // 必須が1つだけになると、選択肢に出ない
+})
+test('これから付ける印：同じ名前・長く重なる方を先に選び、食事と宿は同じ名前だけ。リスト自身の名前は全部その名所に当たる', () => {
+  const l = (code: number) => (spots as PrefSpots[]).find(p => p.code === code)!.spots
+  const of = (name: string, code: number, kind: Parameters<typeof bestSpot>[1] = 'sight') => bestSpot(name, kind, l(code))?.name
+  assert.deepEqual([of('青井阿蘇神社', 43), of('阿蘇神社', 43), of('国宝 青井阿蘇神社', 43), of('氷川神社', 11), of('筑波山神社 拝殿', 8), of('高知城 天守', 39)], ['青井阿蘇神社', '阿蘇神社', '青井阿蘇神社', '氷川神社（大宮）', '筑波山神社', '高知城'])
+  assert.deepEqual([of('兼六園茶店 見本', 17, 'meal'), of('兼六園茶店 見本', 17, 'cafe'), of('ホテル兼六園前', 17, 'lodging'), of('兼六園', 17, 'meal'), of('兼六園 桂坂口', 17), of('園', 17)], [undefined, undefined, undefined, '兼六園', '兼六園', undefined])
+  const bad = (spots as PrefSpots[]).flatMap(p => p.spots.filter(s => ![s.name, ...(s.name.match(/[（(]([^）)]+)[）)]/)?.slice(1) ?? [])].every(n => n.length < 2 || [bestSpot(n, 'sight', p.spots)?.id].includes(s.id))).map(s => s.name))
+  assert.deepEqual(bad, [])
+})
+test('記録の保存し直し：前に付いた印は、合わせ方が変わっても付け替えない。新しく付ける所と、手で外した印は新しい合わせ方', async () => {
+  const d: PrefSpots[] = [{ code: 43, name: '熊本県', sources: [], spots: ['阿蘇神社', '青井阿蘇神社'].map(n => ({ id: `43:${n}`, name: n, city: '', cat: '寺社', src: '' })) }]
+  const mark = (x: Partial<SpotRecord> = {}): SpotRecord => ({ id: '43:阿蘇神社', pref: 43, visited: true, date: '2026-12-10', fromTrip: 'A', ...x })
+  const save = async (spot: string | null | undefined, recs: SpotRecord[], wasVisited = true) => {
+    const it = { placeId: 'p', kind: 'sight' as const, day: 0, visited: true, pref: 43, spot }
+    const live = async () => ({ name: '青井阿蘇神社', location: { lat: 32, lng: 130 } })
+    const r = await tripMarks('A', [it], () => '2026-12-10', () => null, recs, [log({ tripId: 'A', start: '2026-12-10', items: [{ ...it, visited: wasVisited }] })], d, async () => 43, { fetch: live, known: live })
+    return [r.out[0].spot, ...r.marks.map(m => `${m.id} ${m.visited}`)]
+  }
+  assert.deepEqual(await save('43:阿蘇神社', [mark()]), ['43:阿蘇神社', '43:阿蘇神社 true'])
+  assert.deepEqual(await save(undefined, [mark()]), ['43:阿蘇神社', '43:阿蘇神社 true']) // 名所の ID の無い古い記録
+  assert.deepEqual(await save(undefined, [], false), ['43:青井阿蘇神社', '43:青井阿蘇神社 true'])
+  assert.deepEqual(await save('43:阿蘇神社', [mark({ visited: false })]), ['43:青井阿蘇神社', '43:阿蘇神社 false', '43:青井阿蘇神社 true']) // 県の画面で、手で外してあった
 })

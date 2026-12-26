@@ -71,6 +71,16 @@ export async function deleteArea(id: string) { await write(db => db.delete('area
 
 export async function listTrips() { return (await dbp).getAll('trips') }
 export async function saveTrip(t: Trip) { await write(db => db.put('trips', t)) }
+/** 保存してある旅行に、後から調べ終わった見頃・イベントだけを足す。その間の編集を古い写しで上書きしないよう、読むのと書くのを1つにまとめる。消された旅行は戻さない */
+export async function addTripEvents(id: string, events: Trip['events']) {
+  const found = await write(async db => {
+    const tx = db.transaction('trips', 'readwrite')
+    const t = await tx.store.get(id)
+    await Promise.all([t && tx.store.put({ ...t, events }), tx.done])
+    return !!t
+  })
+  if (found) dispatchEvent(new CustomEvent('tabi-trip-events', { detail: { id, events } })) // 開いている予定の画面に出す
+}
 export async function getTrip(id: string) { return (await dbp).get('trips', id) }
 export async function deleteTrip(id: string) { await write(db => db.delete('trips', id)) }
 export async function getArea(id: string) { return (await dbp).get('areas', id) }

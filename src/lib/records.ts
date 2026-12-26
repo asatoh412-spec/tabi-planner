@@ -1,7 +1,8 @@
 // 旅の記録：名所の制覇率と、県ごとの関わりの深さ（経県値）を計算する
 import { request } from '../api/clients'
+import { liveAngles } from './draft'
 import { addDays } from './time'
-import type { Conditions, LatLng, PrefLevel, PrefRecord, PrefSpots, SpotRecord, TripLog, TripLogItem, Wish } from '../types'
+import type { Conditions, LatLng, PrefLevel, PrefRecord, PrefSpots, SpotRecord, StopKind, TripLog, TripLogItem, Wish } from '../types'
 
 export const LEVELS: { v: PrefLevel; label: string; short: string }[] = [
   { v: 0, label: '未踏', short: '未踏' },
@@ -115,7 +116,10 @@ export async function tripHits<T extends TripLogItem>(tripId: string, items: T[]
       const { name, coord } = await look(x)
       if (!pref && coord) pref = await getPref(coord.lat, coord.lng)
       const p = data.find(d => d.code === pref)
-      const hit = p && (name ? matchSpot(name, p.spots) : p.spots.find(s => s.id === spot))
+      // 前の保存でこの場所から付いた印は、名前の合わせ方が変わっても、付け替えも外しもしない
+      const old = p && name && log?.items.some(i => i.visited && i.placeId === x.placeId) ? p.spots.find(s => s.id === (spot === undefined ? matchSpot(name, p.spots)?.id : spot)) : undefined
+      const kept = old && recs.some(r => r.id === old.id && r.visited && r.fromTrip === tripId) ? old : undefined
+      const hit = p && (kept ?? (name ? bestSpot(name, x.kind, p.spots) : p.spots.find(s => s.id === spot)))
       if (p && name) spot = hit?.id ?? null
       seen.push({ name, pref, spot })
       if (hit) {
@@ -195,14 +199,23 @@ export async function prefOf(lat: number, lng: number): Promise<number | undefin
 }
 
 const norm = (s: string) => s.normalize('NFKC').replace(/[\s・･]/g, '').replace(/[（(][^）)]*[）)]/g, '')
-/** 旅行で行った場所の名前と、名所リストの名前を突き合わせる（片方がもう片方を含めば同じとみなす） */
+/** 名所リストの名前。括弧の中の別の名前も1つと数える */
+const partsOf = (name: string) => [name, ...(name.match(/[（(]([^）)]+)[）)]/)?.slice(1) ?? [])].map(norm).filter(x => x.length >= 2)
+/** 名前の重なり。同じ名前なら Infinity、片方がもう片方を含めば重なる字数、違えば 0 */
+const overlap = (a: string, name: string) => Math.max(0, ...partsOf(name).map(b => (a === b ? Infinity : (b.length >= 3 && a.includes(b)) || (a.length >= 3 && b.includes(a)) ? Math.min(a.length, b.length) : 0)))
+/** 旅行で行った場所の名前と、名所リストの名前を突き合わせる（片方がもう片方を含めば同じとみなし、リストで先にあるもの）。前に付いた印や、名所の ID の無い古い記録を見るときに使う（付けたときと同じ合わせ方） */
 export function matchSpot(placeName: string, list: { id: string; name: string }[]) {
   const a = norm(placeName)
+  return a.length < 2 ? undefined : list.find(s => overlap(a, s.name) > 0)
+}
+/** これから印を付ける名所。同じ名前を先に、無ければ長く重なるものを選ぶ。食事と宿は、店の名前が名所を含むだけのことがあるので、同じ名前だけ */
+export function bestSpot<T extends { id: string; name: string }>(placeName: string, kind: StopKind, list: T[]): T | undefined {
+  const a = norm(placeName)
   if (a.length < 2) return undefined
-  return list.find(s => {
-    const parts = [s.name, ...(s.name.match(/[（(]([^）)]+)[）)]/)?.slice(1) ?? [])].map(norm).filter(x => x.length >= 2)
-    return parts.some(b => a === b || (b.length >= 3 && a.includes(b)) || (a.length >= 3 && b.includes(a)))
-  })
+  const least = kind === 'meal' || kind === 'cafe' || kind === 'lodging' ? Infinity : 1
+  let best: T | undefined, most = 0
+  for (const s of list) { const n = overlap(a, s.name); if (n >= least && n > most) { best = s; most = n } }
+  return best
 }
 
 /** 名所リストの名前（同梱のもの。Google に聞かずに出せる）。「妙立寺（忍者寺）」は「妙立寺」 */
@@ -226,6 +239,6 @@ export function nextTrip(c: Conditions, log: TripLog, data: PrefSpots[], id: () 
   const spa = (i: TripLogItem) => data.some(p => p.spots.some(s => s.id === i.spot && s.cat === '温泉'))
   const out = [...new Set(went.filter(i => i.kind === 'sight' && !spa(i)).map(i => listName(i.spot, data)).filter(n => n !== undefined))]
     .filter(n => !left.some(w => same(w.text, n) || ((w.priority === 'must' || w.priority === 'want') && norm(w.text).includes(norm(n)))))
-  const musts = left.filter(w => w.priority === 'must'), angles = c.angles.filter(a => !a.endsWith('を優先') || (musts.length >= 2 && musts.some(m => a === `${m.text}を優先`)))
+  const angles = liveAngles({ angles: c.angles, wishes: left })
   return { conditions: { ...c, angles, wishes: [...left, ...out.map((text): Wish => ({ id: id(), priority: 'exclude', text }))] }, gone, out }
 }

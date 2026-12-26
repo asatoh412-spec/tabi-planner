@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import DestinationPicker from './DestinationPicker'
 import { deletePreset, getSettings, listAreas, listPresets, newId, savePreset } from '../db'
 import { gsiGeocode, placesLocate } from '../api/clients'
+import { liveAngles } from '../lib/draft'
 import { autoGateway, distanceKm } from '../lib/geo'
 import { timeProblem } from '../lib/generate'
 import { isEnter } from '../lib/key'
@@ -171,6 +172,8 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
     setWishAdded(w)
     if (w) scrollTo(0, 0) // 知らせは上に出る
   }, [step])
+  // 確認の画面に来たら、選べなくなった「○○を優先」を外す。希望を直している途中では外さない（消して入れ直す間に、ほかの選択まで消えるため）
+  useEffect(() => { if (step === 3) setC(x => { const angles = liveAngles(x); return angles.length === x.angles.length ? x : { ...x, angles } }) }, [step])
 
   const musts = c.wishes.filter(w => w.priority === 'must')
   const angleOptions = [...ANGLES, ...(musts.length >= 2 ? musts.map(m => `${m.text}を優先`) : [])]
@@ -304,6 +307,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         <dl className="summary">
           <dt>行き先</dt><dd>{chosenAreas.map(a => a.name).join('・') || '未選択'}{gwWait ? '（玄関口を選んでいます…）' : c.origin ? `（玄関口：${c.origin.label}）` : ''} <button className="link small" onClick={() => onStep(0)}>変える</button></dd>
           <dt>日程</dt><dd>{[c.start || c.end ? fmtSpan(c.start, c.end) : '未定', c.start && (c.startBasis === 'home' ? `家を${c.start.slice(11, 16)}に出る` : `玄関口に${c.start.slice(11, 16)}着`), c.end && (c.endBasis === 'home' ? `家に${c.end.slice(11, 16)}着` : `玄関口を${c.end.slice(11, 16)}発`)].filter(Boolean).join('・')} <button className="link small" onClick={() => onStep(1)}>変える</button></dd>
+          {!!c.homeTravelMin && (c.startBasis === 'home' || c.endBasis === 'home') && <><dt>家から</dt><dd>玄関口まで片道 {c.homeTravelMin}分（手で入れた値。行き先を変えても、この分数で組みます） <button className="link small" onClick={() => { setTimeDetail(true); onStep(1) }}>変える</button></dd></>}
           <dt>移動</dt><dd>{({ train: '電車中心', car: '車', walk_transit: '徒歩＋公共交通' } as Record<string, string>)[c.mode ?? ''] ?? 'おまかせ'}・{c.pace ? PACE_LIMITS[c.pace].label : 'ペースおまかせ'}</dd>
           <dt>希望</dt><dd>{c.wishes.length ? c.wishes.map(w => `${PRI.find(p => p.v === w.priority)!.label}：${w.text}`).join('、') : 'おまかせ'} <button className="link small" onClick={() => onStep(2)}>変える</button></dd>
         </dl>

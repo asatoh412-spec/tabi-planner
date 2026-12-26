@@ -111,6 +111,7 @@ export async function lodgingCandidates(s: Settings, c: Conditions, near: LatLng
 const lodgingStop = (h: Candidate, prev?: Stop): Stop => ({
   id: prev?.placeId === h.id ? prev.id : newId(), placeId: h.id, stayMin: 0, kind: 'lodging', pinned: prev?.placeId === h.id ? prev.pinned : false,
   googleCoord: { ...h.location, fetchedAt: new Date().toISOString() },
+  ...(prev?.placeId === h.id && prev.transitIn ? { transitIn: prev.transitIn } : {}), // 同じ宿なら、調べた便の時刻も残す（前の場所が変わった分は dropStaleTransit が消す）
 })
 
 /** 最終日以外の各日に宿を置く。固定した宿はそのまま。評価が高く、件数の多いものを選ぶ */
@@ -225,14 +226,16 @@ const dayText = (c: Conditions, d: Day, pinned = false) => (leavesEarly(c, d) ? 
   : !arrivesLate(c, d) ? `${d.date} ${d.startTime}〜${d.endTime}`
   : `${d.date} ${d.startTime}着（${pinned ? '宿へ行くだけの日。stops は固定した場所だけにする' : '宿へ行くだけの日。stops は空にする'}）`)
 
-function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, angle: string, areas: MapArea[]) {
+/** first は旅行の初日。1日だけ作り直すときの days[0] はその日なので、玄関口をその日の起点（前の晩の宿）から書かない */
+function describeConditions(c: Conditions, days: Day[], pool: CandidatePool, angle: string, areas: MapArea[], first = days[0]) {
+  const gate = c.origin ? { ...c.origin.coord, label: c.origin.label } : first.startPoint
   const pace = PACE_LIMITS[c.pace ?? 'standard']
   const w = (p: string) => c.wishes.filter(x => x.priority === p)
   const lines = [
     `観点：${angle}`,
     `日程：${days.map(d => dayText(c, d, d.stops.some(x => x.pinned))).join('、')}`,
     `範囲：${areas.map(a => `${a.name}（中心 ${a.center.lat.toFixed(3)},${a.center.lng.toFixed(3)}、半径${a.radiusKm}km）`).join('、')}`,
-    `玄関口（初日の到着・最終日の出発）：${days[0].startPoint.label}（${days[0].startPoint.lat.toFixed(4)},${days[0].startPoint.lng.toFixed(4)}）`,
+    `玄関口（初日の到着・最終日の出発）：${gate.label}${validCoord(gate) ? `（${gate.lat.toFixed(4)},${gate.lng.toFixed(4)}）` : '' /* 30日を過ぎると座標は消えている。ここで取り直すと取得が増えるので、名前だけ */}`,
     `移動手段：${{ train: '電車中心', car: '車', walk_transit: '徒歩と公共交通' }[c.mode ?? 'walk_transit']}`,
     `ペース：${pace.label}（立ち寄り上限${pace.stops}か所、歩行上限${pace.walkKm}km）`,
     `必須：${w('must').map(x => `${x.text}${pool.wishPlace[x.id] ? `(id=${pool.wishPlace[x.id]!.id})` : '(候補なし)'}`).join('、') || 'なし'}`,
@@ -359,7 +362,7 @@ export async function regenerateDay(s: Settings, trip: Trip, plan: Plan, dayInde
   const pinned = day.stops.filter(x => x.pinned || visited.includes(x))
   pinned.forEach(p => { const l = peek(p.placeId); if (l && !pool.all.some(x => x.id === l.id)) pool.all.push(l) })
   const cands = pool.all.filter(x => !others.has(x.id))
-  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas)}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。${done ? `\nいま${done.now}。これより前の時刻に回る所は入れない。` : ''}${visited.length ? `もう行った所：${visited.map(p => `id=${p.placeId}`).join('、')}（この順番のまま最初に置き、そのあとに、いまから回る分を続ける）` : ''}${rain ? `\nこの日は雨。屋内で過ごせる所（美術館・博物館・市場・屋内の施設・温泉・カフェなど）を中心に選び、歩く距離と屋外にいる時間を短くする。必須と固定は、屋外でも外さない。${day.rainPlan ? `前に考えた雨の日の案：${day.rainPlan}` : ''}` : ''}\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
+  const prompt = `${describeConditions(c, [day], pool, plan.angle, areas, plan.days[0])}\n\nこの日（${dayText(c, day, !!pinned.length)}、出発地点 ${day.startPoint.label}）だけを作り直します。${plan.days.length}日間のうちの${dayIndex + 1}日目で、${dayIndex === plan.days.length - 1 ? '最終日（玄関口に戻って終わる）' : '最終日ではない（玄関口には戻らず、宿で終わる）'}。\n固定（必ず残す。順番は変えてよい）：${pinned.map(p => `id=${p.placeId} ${nameOf(p)}`).join('、') || 'なし'}\n他の日に入っている場所は使わない。${done ? `\nいま${done.now}。これより前の時刻に回る所は入れない。` : ''}${visited.length ? `もう行った所：${visited.map(p => `id=${p.placeId}`).join('、')}（この順番のまま最初に置き、そのあとに、いまから回る分を続ける）` : ''}${rain ? `\nこの日は雨。屋内で過ごせる所（美術館・博物館・市場・屋内の施設・温泉・カフェなど）を中心に選び、歩く距離と屋外にいる時間を短くする。必須と固定は、屋外でも外さない。${day.rainPlan ? `前に考えた雨の日の案：${day.rainPlan}` : ''}` : ''}\n\n候補：\n${describeCandidates(cands, [day.date])}\n\n1日分だけを days に入れて提出する。`
   progress(`${dayIndex + 1}日目を作り直しています`)
   const res = await claudeJSON<Draft>(s, SYSTEM, prompt, { tool: DRAFT_TOOL, maxTokens: 16000 })
   meter.add(res.usage)

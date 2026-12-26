@@ -27,14 +27,17 @@ export default function Records({ sub, open, back, onNext }: { sub?: RecordsSub;
   const pref = sub && 'pref' in sub ? sub.pref : null, logTrip = sub && 'trip' in sub ? sub.trip : null
   const setPref = (pref: number) => open({ pref })
   const reload = async () => { setSpots(await listSpotRecs()); setPrefs(await listPrefRecs()); setLogs(await listTripLogs()); const ts = await listTrips(); ts.forEach(t => learnWords(t.conditions.wishes)); setTrips(ts) }
+  const [ready, setReady] = useState(false) // 記録を読み終えたか
   const [failed, setFailed] = useState(false)
   const after = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { loadSpots().then(setData, () => setFailed(true)); reload() }, [])
+  useEffect(() => { loadSpots().then(setData, () => setFailed(true)); reload().finally(() => setReady(true)) }, [])
   useEffect(() => { try { localStorage.setItem('tabi-rec-mode', mode) } catch { /* 保存できなくても続行 */ } }, [mode])
   const stats = useMemo(() => (data ? prefStats(data, spots, prefs, logs) : new Map<number, PrefStat>()), [data, spots, prefs, logs])
   if (failed) throw new Error('名所リストを読み込めませんでした') // App の LoadGuard が案内を出す
   if (!data) return <section className="page"><p className="note">名所リストを読み込んでいます…</p></section>
 
+  // 県のメモの欄は、開いたときの記録を初期値にする。読み終える前に出すと空の欄になり、次の保存で前のメモが消える
+  if (pref && !ready) return <section className="page"><p className="note">記録を読み込んでいます…</p></section>
   if (pref) return <PrefDetail p={data.find(x => x.code === pref)!} stat={stats.get(pref)!} recs={spots} rec={prefs.find(x => x.code === pref)} logs={logs} onBack={back} onLog={log => open({ log })} onChange={reload} onLocal={r => setSpots(xs => [...xs.filter(x => x.id !== r.id), r])} />
   const trip = logTrip ? trips.find(t => t.id === logTrip) : undefined
   if (trip) return <TripRecorder trip={trip} data={data} log={logs.find(l => l.tripId === trip.id)} logs={logs} recs={spots} onBack={back} onSaved={reload} />
