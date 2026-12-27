@@ -59,16 +59,47 @@ export function prefStats(data: PrefSpots[], spots: SpotRecord[], prefs: PrefRec
   return out
 }
 
-/** 旅行のあとの記録を付ける画面の1か所。former は、今の案に無い、前の記録にだけある所（went は行ったと付けてあった所、memo は行っていないがメモのある所） */
-export type RecordItem = TripLogItem & { stop?: Stop; former?: 'went' | 'memo' }
-/** 記録を付ける画面に出す所。今の案の所に、前の記録を重ねる。記録したあとで別の案を採用したり所を外したりしても、行った所とメモは消さず、後ろに足す */
+/** 旅行のあとの記録を付ける画面の1か所。former は、今の案に無い、前の記録にだけある所（went は行ったと付けてあった所、memo は行っていないがメモのある所）。at は、前の記録と違う日に出す所の、今の案の日（day は記録の日のまま） */
+export type RecordItem = TripLogItem & { stop?: Stop; former?: 'went' | 'memo'; at?: number; /** 行った記録を引き継いだ行 */ went?: true }
+const stay = (x: { kind: StopKind }) => x.kind === 'lodging'
+const joinMemo = (a?: string, b?: string) => (a && b && a !== b ? `${a}／${b}` : a || b)
+/** 今の案の行 x に、前の記録 i を引き継ぐ。行った日は、記録の日のまま（名所の印の日付が変わらないように） */
+const inherit = (x: RecordItem, i: TripLogItem): RecordItem => ({ ...x, visited: x.visited || i.visited, memo: joinMemo(i.memo, x.memo), pref: i.pref ?? x.pref, spot: i.spot === undefined ? x.spot : i.spot, ...(i.visited ? { went: true, ...(i.day !== x.day ? { day: i.day, at: x.day } : {}) } : {}) })
+/**
+ * 記録を付ける画面に出す所。今の案の所に、前の記録を重ねる。同じ日の記録を先に、無ければ別の日の同じ所の記録を引き継ぐ（1つの記録は1行にだけ使うので、2回行く案は2回のまま）。
+ * 記録したあとで別の案を採用したり所を外したりしても、行った所とメモは消さず、後ろに足す
+ */
 export function recordItems(plan: Plan, log: TripLog | undefined): RecordItem[] {
-  const rest = [...(log?.items ?? [])]
-  const now = plan.days.flatMap((d, day) => [...d.stops, ...(d.lodging ? [d.lodging] : [])].map((stop): RecordItem => {
-    const k = rest.findIndex(i => i.placeId === stop.placeId && i.day === day), old = k < 0 ? undefined : rest.splice(k, 1)[0]
-    return { placeId: stop.placeId, kind: stop.kind, day, visited: old?.visited ?? false, memo: old?.memo, pref: old?.pref, spot: old?.spot, stop }
-  }))
-  return [...now, ...rest.filter(i => i.visited || i.memo).sort((a, b) => a.day - b.day).map((i): RecordItem => ({ ...i, former: i.visited ? 'went' : 'memo' }))]
+  const rest = [...(log?.items ?? [])], got = new Set<number>()
+  const now = plan.days.flatMap((d, day) => [...d.stops, ...(d.lodging ? [d.lodging] : [])].map((stop): RecordItem => ({ placeId: stop.placeId, kind: stop.kind, day, visited: false, memo: undefined, pref: undefined, spot: undefined, stop })))
+  const take = (ok: (i: TripLogItem, x: RecordItem) => boolean) => now.forEach((x, n) => {
+    if (got.has(n)) return
+    const near = rest.filter(i => i.placeId === x.placeId && ok(i, x)).sort((a, b) => Math.abs(a.day - x.day) - Math.abs(b.day - x.day))[0]
+    if (near) { rest.splice(rest.indexOf(near), 1); got.add(n); now[n] = inherit(x, near) }
+  })
+  take((i, x) => i.visited && i.day === x.day)
+  take((i, x) => i.visited && stay(i) === stay(x))
+  take((i, x) => i.day === x.day)
+  take((i, x) => !!i.memo && stay(i) === stay(x))
+  // 行った記録を引き継いだ所に、行っていない日のメモだけが余っていたら、同じ行にまとめる
+  const left = rest.filter(i => {
+    if (i.visited || !i.memo) return i.visited
+    const n = now.findIndex(x => x.placeId === i.placeId && stay(x) === stay(i))
+    if (n >= 0) now[n] = { ...now[n], memo: joinMemo(now[n].memo, i.memo) }
+    return n < 0
+  })
+  return [...now, ...left.sort((a, b) => a.day - b.day).map((i): RecordItem => ({ ...i, former: i.visited ? 'went' : 'memo' }))]
+}
+/** 場所の番号が違っても、同じ名所（名所リストの ID）なら、前の案の場所の記録を今の案の行に引き継ぐ。宿は、温泉地の名前で同じ名所に当たるだけなので除く。nameOf は、手元で分かっている名前。変わらなければ items をそのまま返す */
+export function mergeSpots(items: RecordItem[], data: PrefSpots[], nameOf: (x: RecordItem) => string | undefined): RecordItem[] {
+  let out = items
+  for (const f of items) {
+    if (!f.former || !f.spot || stay(f)) continue
+    const list = data.find(d => d.spots.some(s => s.id === f.spot))?.spots ?? []
+    const to = out.find(x => !x.former && !stay(x) && !x.went && bestSpot(nameOf(x) ?? '', x.kind, list)?.id === f.spot)
+    if (to) out = out.filter(x => x !== f).map(x => (x === to ? inherit(x, f) : x))
+  }
+  return out
 }
 /** 保存する所。今の案に無い所は、使う人がチェックを外したときだけ記録から外す */
 export const keptItems = (items: RecordItem[]) => items.filter(x => x.former !== 'went' || x.visited)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { bestSpot, matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, recordItems, keptItems, type RecordItem, type Seen } from '../src/lib/records'
+import { bestSpot, matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, recordItems, keptItems, mergeSpots, type RecordItem, type Seen } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog, Wish } from '../src/types'
 import { conditions, day, plan, stop } from './helpers'
@@ -209,7 +209,7 @@ test('記録を直す：別の案を採用しても、前に付けた所・メ�
   const old = log({ tripId: 'A', start: '2026-12-10', end: '2026-12-11', items: [it('castle', 0, { spot: '2:弘前城', memo: '雪' }), it('stay', 0, { spot: null }), it('skip', 0, { visited: false }), it('note', 0, { visited: false, memo: '次こそ' }), it('nebuta', 1, { spot: '2:ねぶた' })] })
   const now = plan([day('2026-12-10', [stop('stay')]), day('2026-12-11', [stop('new'), stop('castle')])])
   const items = recordItems(now, old)
-  assert.deepEqual(items.map(x => [x.placeId, x.day, x.visited, x.memo, x.former]), [['stay', 0, true, undefined, undefined], ['new', 1, false, undefined, undefined], ['castle', 1, false, undefined, undefined], ['castle', 0, true, '雪', 'went'], ['note', 0, false, '次こそ', 'memo'], ['nebuta', 1, true, undefined, 'went']])
+  assert.deepEqual(items.map(x => [x.placeId, x.day, x.visited, x.memo, x.former]), [['stay', 0, true, undefined, undefined], ['new', 1, false, undefined, undefined], ['castle', 0, true, '雪', undefined], ['note', 0, false, '次こそ', 'memo'], ['nebuta', 1, true, undefined, 'went']])
   const mark = (id: string, x: Partial<SpotRecord> = {}): SpotRecord => ({ id, pref: 2, visited: true, date: '2026-12-10', fromTrip: 'A', ...x })
   const recs = [mark('2:弘前城'), mark('2:ねぶた', { date: '2026-12-11' })], fetched: string[] = []
   const B = log({ tripId: 'B', start: '2026-12-20', items: [it('b', 1, { spot: '2:ねぶた' })] })
@@ -218,10 +218,10 @@ test('記録を直す：別の案を採用しても、前に付けた所・メ�
     return { out: r.out.map(x => [x.placeId, x.visited, x.memo]), marks: r.marks.map(m => [m.id, m.visited, m.date, m.fromTrip]), left: r.left.length, raw: r.out }
   }
   const same = await save(items)
-  assert.deepEqual(same.out, [['stay', true, undefined], ['new', false, undefined], ['castle', false, undefined], ['castle', true, '雪'], ['note', false, '次こそ'], ['nebuta', true, undefined]])
+  assert.deepEqual(same.out, [['stay', true, undefined], ['new', false, undefined], ['castle', true, '雪'], ['note', false, '次こそ'], ['nebuta', true, undefined]])
   assert.deepEqual(same.marks, [['2:弘前城', true, '2026-12-10', 'A'], ['2:ねぶた', true, '2026-12-11', 'A']])
-  assert.deepEqual(fetched, ['stay']) // 今の案に無い所は、Google に取りに行かない
-  assert.deepEqual(Object.keys(same.raw[3]).sort(), ['day', 'kind', 'memo', 'pref', 'spot', 'placeId', 'visited'].sort()) // 保存の形は同じ
+  assert.deepEqual(fetched, ['stay', 'castle']) // 今の案に無い所は、Google に取りに行かない
+  assert.deepEqual(Object.keys(same.raw[2]).sort(), ['day', 'kind', 'memo', 'pref', 'spot', 'placeId', 'visited'].sort()) // 保存の形は同じ
   // もう一度開いて保存しても、減りも増えもしない
   assert.deepEqual(recordItems(now, { ...old, items: same.raw }).map(x => x.placeId), items.map(x => x.placeId))
   // ねぶたのチェックを外す：記録から外れ、印は、ほかの旅行で行っていればその旅行の印になる
@@ -235,4 +235,36 @@ test('記録を付ける画面の所：同じ日に同じ所が2回あれば、�
   assert.deepEqual(recordItems(p, undefined).map(x => [x.placeId, x.visited, x.former]), [['a', false, undefined], ['b', false, undefined], ['a', false, undefined], ['h', false, undefined]])
   const l = log({ items: ['朝', '昼'].map(memo => ({ placeId: 'a', kind: 'sight' as const, day: 0, visited: true, memo })) })
   assert.deepEqual(recordItems(p, l).map(x => x.memo), ['朝', undefined, '昼', undefined])
+})
+test('記録のあとで別の日に移った所：1行にまとめて、記録の日・メモ・名所の印を引き継ぐ。2回行く案は2回のまま', async () => {
+  const it = (placeId: string, d: number, x: Partial<TripLog['items'][0]> = {}) => ({ placeId, kind: 'sight' as const, day: d, visited: true, pref: 2, ...x })
+  const days = (...ds: ReturnType<typeof stop>[][]) => plan(ds.map((s, i) => day(`2026-12-1${i}`, s)))
+  const of = (p: ReturnType<typeof plan>, items: TripLog['items']) => recordItems(p, log({ items })).map(x => [x.placeId, x.at ?? x.day, x.day, x.visited, x.memo, x.former])
+  const all = (xs: RecordItem[]) => keptItems(xs.map(x => (x.former ? x : { ...x, visited: true })))
+  // 2日目 → 1日目に移った。「全部行った」で保存し直しても、増えない
+  const castle = it('castle', 1, { spot: '2:弘前城', memo: '雪' }), moved = days([stop('castle'), stop('b')], [stop('c')]), L = log({ tripId: 'A', start: '2026-12-10', items: [castle, it('b', 0), it('c', 1)] })
+  assert.deepEqual(of(moved, L.items), [['castle', 0, 1, true, '雪', undefined], ['b', 0, 0, true, undefined, undefined], ['c', 1, 1, true, undefined, undefined]])
+  const place = async () => ({ name: '弘前城', location: { lat: 0, lng: 0 } }), mark: SpotRecord = { id: '2:弘前城', pref: 2, visited: true, date: '2026-12-11', fromTrip: 'A', memo: '雪' }
+  const r = await tripMarks('A', all(recordItems(moved, L)).filter(x => x.placeId === 'castle'), x => `2026-12-1${x.day}`, () => null, [mark], [L], data, async () => 2, { fetch: place, known: place })
+  assert.deepEqual([r.out.map(x => [x.placeId, x.day, x.memo]), r.marks], [[['castle', 1, '雪']], [mark]])
+  assert.deepEqual(Object.keys(r.out[0]).sort(), ['day', 'kind', 'memo', 'placeId', 'pref', 'spot', 'visited']) // 保存の形は同じ
+  // 2回行く案・2回行った記録は、2回のまま
+  assert.deepEqual(of(days([stop('a')], [], [stop('a')]), [it('a', 0, { memo: '朝' }), it('a', 1, { memo: '夜' })]), [['a', 0, 0, true, '朝', undefined], ['a', 2, 1, true, '夜', undefined]])
+  assert.deepEqual(of(days([stop('a')], [stop('a')]), [it('a', 1)]), [['a', 0, 0, false, undefined, undefined], ['a', 1, 1, true, undefined, undefined]])
+  assert.deepEqual(of(days([stop('a')]), [it('a', 0), it('a', 1)]).map(x => x[5]), [undefined, 'went'])
+  // 行っていない日のメモも、同じ行に。前に「行っていない」と残した空の記録より、行った記録を先に
+  assert.deepEqual(of(days([], [stop('a')]), [it('a', 0, { memo: '雪' }), it('a', 1, { visited: false, memo: '次こそ' })]), [['a', 1, 0, true, '雪／次こそ', undefined]])
+  // 宿に泊まった記録を、同じ場所に寄るだけの行に付けない
+  assert.deepEqual(of(days([stop('h')]), [it('h', 1, { kind: 'lodging' })]).map(x => [x[3], x[5]]), [[false, undefined], [true, 'went']])
+})
+test('場所の番号が違っても、同じ名所なら1行にまとめる（宿は除く）', () => {
+  const it = (placeId: string, x: Partial<TripLog['items'][0]> = {}) => ({ placeId, kind: 'sight' as const, day: 1, visited: true, pref: 2, spot: '2:弘前城', memo: '雪', ...x })
+  const p = plan([day('2026-12-10', [stop('new'), stop('other')], { lodging: stop('inn', 0, { kind: 'lodging' }) })]), names: Record<string, string> = { new: '弘前城', other: '岩木山', inn: '弘前城' }
+  const go = (items: TripLog['items'], n: (x: RecordItem) => string | undefined = x => names[x.placeId]) => { const a = recordItems(p, log({ items })); return mergeSpots(a, data, n).map(x => [x.placeId, x.day, x.visited, x.memo, x.former]) }
+  const rest = [['other', 0, false, undefined, undefined], ['inn', 0, false, undefined, undefined]]
+  assert.deepEqual(go([it('old')]), [['new', 1, true, '雪', undefined], ...rest])
+  assert.equal(go([it('old'), it('new', { memo: undefined, spot: null })]).length, 4) // 両方に行った記録は、減らさない
+  assert.equal(go([it('old', { kind: 'lodging' })]).length, 4)
+  assert.equal(go([it('old')], () => undefined).length, 4) // 名前が分からない間は、まとめない
+  const a = recordItems(p, undefined); assert.equal(mergeSpots(a, data, x => names[x.placeId]), a)
 })

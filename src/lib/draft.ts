@@ -31,8 +31,14 @@ export function gateState(c: Pick<Conditions, 'origin' | 'originAuto' | 'areaIds
 }
 /** 玄関口を自動で選んだときの条件（最初の行き先・自宅・飛行機） */
 export const gateKey = (c: Pick<Conditions, 'areaIds' | 'home' | 'plane'>) => `${c.areaIds[0] ?? ''}|${c.home ?? ''}|${c.plane ? 1 : 0}`
-/** 消した玄関口（元の行き先に戻したときに、探し直さずに使う） */
-export type GateWas = Pick<Conditions, 'origin' | 'originAutoFor' | 'homeTravelEst' | 'homeTravelSource'> & { car: boolean }
+/** 消した玄関口（元の行き先に戻したときに、探し直さずに使う）。home・plane・car は、所要時間の目安を調べたときの条件 */
+export type GateWas = Pick<Conditions, 'origin' | 'originAutoFor' | 'homeTravelEst' | 'homeTravelSource'> & { home: string | null; plane: boolean; car: boolean }
+export const gateDrop = (c: Conditions): GateWas => ({ origin: c.origin, originAutoFor: c.originAutoFor, homeTravelEst: c.homeTravelEst, homeTravelSource: c.homeTravelSource, home: c.home ?? null, plane: !!c.plane, car: c.mode === 'car' })
+/** 消した玄関口を戻す。自宅・飛行機・車が替わっていたら、前の所要時間の目安は使わない（作るときに調べ直す）。本人が入れた分数は変えない */
+export function gateBack(c: Conditions, was: GateWas): Conditions {
+  const same = was.originAutoFor === gateKey(c) && was.home === (c.home ?? null) && was.plane === !!c.plane && was.car === (c.mode === 'car')
+  return { ...c, origin: was.origin, originAuto: true, originAutoFor: was.originAutoFor, homeTravelEst: same ? was.homeTravelEst : null, homeTravelSource: same ? was.homeTravelSource : null }
+}
 /**
  * 玄関口をどうするか。search だけが有料の検索をする。
  * asked＝ボタンで選び直す。mine＝この画面で自宅か飛行機を変えた。miss＝探したが無かった行き先。was＝消した玄関口。

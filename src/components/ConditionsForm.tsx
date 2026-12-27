@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import DestinationPicker from './DestinationPicker'
 import { deletePreset, getSettings, listAreas, listPresets, newId, savePreset } from '../db'
 import { gsiGeocode, placesLocate } from '../api/clients'
-import { USUAL, fillUsual, gateKey, gateMoved, gateNext, gateOf, gateReady, gateState, liveAngles, type GateWas, type UsualKey } from '../lib/draft'
+import { USUAL, fillUsual, gateBack, gateDrop, gateKey, gateMoved, gateNext, gateOf, gateReady, gateState, liveAngles, type GateWas, type UsualKey } from '../lib/draft'
 import { autoGateway, distanceKm } from '../lib/geo'
 import { timeProblem } from '../lib/generate'
 import { isEnter } from '../lib/key'
@@ -118,9 +118,8 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
     const next = gateNext(c, gateFor, { asked: byMe, mine: mine.current, miss: gateMiss, was: gateWas })
     setGwMiss(next === 'missed' ? 'miss' : '')
     if (next === 'back') {
-      const { car, ...old } = gateWas!
       setGateFor(first.id)
-      setC(x => ({ ...x, ...old, ...(car !== (x.mode === 'car') ? { homeTravelEst: null, homeTravelSource: null } : {}), originAuto: true }))
+      setC(x => gateBack(x, gateWas!))
     }
     if (next !== 'search') return
     let stale = false
@@ -143,7 +142,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
       if (!c.origin || !c.originAuto || gateFor === first.id) return // 行き先は同じ（自宅などを変えただけ）か、自分で選んだものなら、今の玄関口のまま
       const was = c.origin.label
       setOriginQ(q => (q === was ? '' : q))
-      if (c.originAutoFor) setGateWas({ origin: c.origin, originAutoFor: c.originAutoFor, homeTravelEst: c.homeTravelEst, homeTravelSource: c.homeTravelSource, car: c.mode === 'car' })
+      if (c.originAutoFor) setGateWas(gateDrop(c))
       setC(x => (!x.origin || !x.originAuto ? x : { ...x, origin: null, originAutoFor: undefined, homeTravelEst: null, homeTravelSource: null }))
     }, 1200)
     return () => { stale = true; clearTimeout(timer); setGwBusy(false) }
