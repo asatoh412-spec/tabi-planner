@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { getSettings, getTrip, listAreas, newId, saveTrip } from '../db'
 import { photoUrl, placesCandidates, type Candidate } from '../api/clients'
 import { CostMeter, LODGING_KM, chooseLodging, combinePlans, fetchHotels, fetchOfficialInfo, nextNight, regenerateDay, stayOf, stayOn, timeProblem, type Remake } from '../lib/generate'
-import { addStop, canUndo, undoOf, undone, type Undo } from '../lib/edit'
+import { addStop, canUndo, kindOf, undoOf, undone, type Undo } from '../lib/edit'
 import { fetchLive, googleKey, known, learnWords, peek, remember, useLive, wordOf } from '../lib/live'
 import { isEnter } from '../lib/key'
 import Icon from './Icon'
@@ -385,19 +385,19 @@ function PlanView({ trip, plan, busy, undo, onUndo, onAdopt, onEarlier, onChange
             onMove={d => editStops(`「${nameOf(st)}」を${d < 0 ? '前' : '後'}に動かしました`, ss => { const j = i + d; [ss[i], ss[j]] = [ss[j], ss[i]]; return ss })}
             onRemove={() => editStops(`「${nameOf(st)}」を外しました`, ss => ss.filter(x => x.id !== st.id))}
             onStay={m => editStops(`「${nameOf(st)}」の滞在を${Math.max(15, st.stayMin + m)}分にしました`, ss => ss.map(x => (x.id === st.id ? { ...x, stayMin: Math.max(15, x.stayMin + m) } : x)))}
-            onReplace={cand => { remember(cand); editStops(`「${nameOf(st)}」を「${cand.name}」に入れ替えました`, ss => ss.map(x => (x.id === st.id ? { ...x, placeId: cand.id, official: undefined, googleCoord: { ...cand.location, fetchedAt: new Date().toISOString() } } : x))) }}
+            onReplace={cand => { remember(cand); editStops(`「${nameOf(st)}」を「${cand.name}」に入れ替えました`, ss => ss.map(x => (x.id === st.id ? { ...x, placeId: cand.id, kind: kindOf(cand), official: undefined, googleCoord: { ...cand.location, fetchedAt: new Date().toISOString() } } : x))) }}
             onTransit={tin => editStops(`「${nameOf(st)}」への便の時刻を${tin ? '入れました' : '消しました'}`, ss => ss.map(x => (x.id === st.id ? { ...x, transitIn: tin } : x)))}
-            center={coordOf(st) ?? areas[0]?.center}
+            center={coordOf(st) ?? areas[0]?.center} used={usedOn}
           />
         ))}
         {day.lodging && <>
-          {day.lodgingLeg && <li className="tl-leg"><LegLine leg={day.lodgingLeg} transit={day.lodging.transitIn} /> <TransitBox busy={busy} leg={day.lodgingLeg} value={day.lodging.transitIn} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, lodging: { ...d.lodging!, transitIn: tin } } : d)) }, `${di + 1}日目の宿への便の時刻を${tin ? '入れました' : '消しました'}`)} /></li>}
+          {day.lodgingLeg && <li className="tl-leg"><LegLine leg={day.lodgingLeg} transit={day.lodging.transitIn} /> <TransitBox key={di /* 日を替えたとき、前の日の時刻を残さない */} busy={busy} leg={day.lodgingLeg} value={day.lodging.transitIn} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, lodging: { ...d.lodging!, transitIn: tin } } : d)) }, `${di + 1}日目の宿への便の時刻を${tin ? '入れました' : '消しました'}`)} /></li>}
           <li className="tl-stop lodging"><div className="stop-head"><span className="kind-icon"><Icon name="lodging" /></span><b>{showTime(day.lodging.arrive, day.lodging.approx)}</b><span className="stop-name">{nameOf(day.lodging)}</span>{day.lodging.pinned && <span className="badge">固定</span>}</div>
             <Shifted row={rowOf(day.lodging.id)} arrive={day.lodging.arrive} />
             <p className="note">{CHECKIN_BY}までに着く想定。下の「宿の候補」から変えられます</p></li>
         </>}
         {!day.lodging && di < plan.days.length - 1 && <li className="tl-end">宿：未定（「その他の操作」の「宿を探し直す」で選べます）</li>}
-        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} transit={day.returnTransit} /> <TransitBox busy={busy} leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) }, `帰りの便の時刻を${tin ? '入れました' : '消しました'}`)} /></li>}
+        {day.returnLeg && <li className="tl-leg"><LegLine leg={day.returnLeg} transit={day.returnTransit} /> <TransitBox key={di} busy={busy} leg={day.returnLeg} value={day.returnTransit} onChange={tin => onChange({ ...plan, days: plan.days.map((d, i) => (i === di ? { ...d, returnTransit: tin } : d)) }, `帰りの便の時刻を${tin ? '入れました' : '消しました'}`)} /></li>}
         {di === plan.days.length - 1 && <li className="tl-end"><Icon name="gate" /><b>{showTime(fromMin(toMin(day.endTime) - day.slackMinutes), day.returnApprox)}</b> {c.origin?.label ?? '終点'} 着（{showTime(day.endTime, day.endApprox)}発の予定）<Shifted row={rowOf(END)} arrive={fromMin(toMin(day.endTime) - day.slackMinutes)} /></li>}
         {di === plan.days.length - 1 && homeArrive(c, day) && <li className="tl-end"><Icon name="home" /><b>{homeArrive(c, day)}</b> 家に着く（{c.home ?? '自宅'}）{day.endApprox && <span className="note">（玄関口から約{c.homeTravelEst}分の目安）</span>}</li>}
         {di === plan.days.length - 1 && c.home && c.origin && <li className="tl-leg">{c.origin.label} から自宅へ：<TransitLinks from={c.origin.label} to={c.home} date={day.date} time={day.endTime} /></li>}
@@ -433,7 +433,7 @@ function TransitBox({ leg, value, busy, onChange }: { leg: Leg; busy: boolean; v
   return <details className="transit">
     <summary>{value ? `実際の便 ${value.depart ?? ''}→${value.arrive}` : '便を調べる'}</summary>
     <div>{leg.transitLinks?.map(l => <a key={l.url} className="bk" href={l.url} target="_blank" rel="noreferrer">{l.label}</a>)}</div>
-    <TransitInput value={value} show busy={busy} onChange={onChange} />
+    <TransitInput key={`${value?.depart}→${value?.arrive}` /* 消した・元に戻したら、欄も今の値から始める */} value={value} show busy={busy} onChange={onChange} />
   </details>
 }
 
@@ -445,9 +445,9 @@ function Shifted({ row, arrive, depart }: { row?: Row; arrive?: string; depart?:
   return <span className="shifted">いまの見込み {showTime(fromMin(row.arrive), row.approx)}{depart && `–${showTime(fromMin(row.depart), row.approx)}`}</span>
 }
 
-function StopItem({ stop, row, here, leg, index, count, busy, dayIssues, onPin, onMove, onRemove, onStay, onReplace, onTransit, center }: {
+function StopItem({ stop, row, here, leg, index, count, busy, dayIssues, onPin, onMove, onRemove, onStay, onReplace, onTransit, center, used }: {
   stop: Stop; row?: Row; here?: boolean; leg?: Leg; index: number; count: number; busy: boolean; dayIssues: { text: string }[]
-  onPin: () => void; onMove: (d: number) => void; onRemove: () => void; onStay: (m: number) => void; onReplace: (c: Candidate) => void; onTransit: (t: Stop['transitIn']) => void; center?: LatLng
+  onPin: () => void; onMove: (d: number) => void; onRemove: () => void; onStay: (m: number) => void; onReplace: (c: Candidate) => void; onTransit: (t: Stop['transitIn']) => void; center?: LatLng; used: (placeId: string) => string
 }) {
   const live = useLive(stop.placeId)
   const [open, setOpen] = useState(false)
@@ -488,7 +488,7 @@ function StopItem({ stop, row, here, leg, index, count, busy, dayIssues, onPin, 
           <button onClick={() => setRep(!rep)}>入れ替え</button>
           <button className="ghost" disabled={busy} onClick={onRemove}>外す</button>
         </div>
-        {rep && center && <PlaceSearch hint="入れ替え先を探す" busy={busy} center={center} onPick={c => { setRep(false); onReplace(c) }} />}
+        {rep && center && <PlaceSearch boxed used={used} hint="入れ替え先を探す" busy={busy} center={center} onPick={c => { setRep(false); onReplace(c) }} />}
       </div>}
     </li>
   </>
@@ -508,7 +508,7 @@ function AddStop({ center, wishes, used, busy, onAdd }: { center: LatLng; wishes
   </div>
 }
 
-function PlaceSearch({ center, hint, used, busy, onPick }: { center: LatLng; hint: string; /** もう入っている所なら、その断り */ used?: (placeId: string) => string; busy: boolean; onPick: (c: Candidate) => void }) {
+function PlaceSearch({ center, hint, used, boxed, busy, onPick }: { center: LatLng; hint: string; boxed?: boolean; /** もう入っている所なら、その断り */ used?: (placeId: string) => string; busy: boolean; onPick: (c: Candidate) => void }) {
   const [q, setQ] = useState('')
   const [res, setRes] = useState<Candidate[]>([])
   const [err, setErr] = useState('')
@@ -526,7 +526,7 @@ function PlaceSearch({ center, hint, used, busy, onPick }: { center: LatLng; hin
       if (!r.length) setErr('見つかりませんでした')
     } catch (e) { setErr((e as Error).message) } finally { searching.current = false; setWait(false) }
   }
-  return <div className={used ? '' : 'box'}>
+  return <div className={boxed ? 'box' : ''}>
     <div className="row"><input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => isEnter(e) && search()} placeholder={hint} aria-label={hint} /><button disabled={wait} onClick={search}>探す</button></div>
     {wait && <p className="note" role="status">探しています…</p>}
     {err && <p className="err">{err}</p>}

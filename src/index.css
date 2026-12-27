@@ -51,7 +51,7 @@ h3 { font-size: 15px; margin: 4px 0 8px; }
 .seg.small button { padding: 6px 4px; font-size: 14px; }
 .row.wrap { flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 16px; padding: 0 4px 0 10px; }
-.chip .ghost { padding: 4px 6px; }
+.chip .ghost { min-width: 44px; min-height: 44px; padding: 4px 6px; }
 .chipbtn { border-radius: 16px; padding: 6px 12px; font-size: 14px; }
 .chipbtn.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .check { display: flex; gap: 8px; align-items: center; color: var(--ink); }

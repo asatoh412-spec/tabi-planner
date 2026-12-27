@@ -2,7 +2,7 @@
 import { request } from '../api/clients'
 import { liveAngles } from './draft'
 import { addDays } from './time'
-import type { Conditions, LatLng, PrefLevel, PrefRecord, PrefSpots, SpotRecord, StopKind, TripLog, TripLogItem, Wish } from '../types'
+import type { Conditions, LatLng, Plan, PrefLevel, PrefRecord, PrefSpots, SpotRecord, Stop, StopKind, TripLog, TripLogItem, Wish } from '../types'
 
 export const LEVELS: { v: PrefLevel; label: string; short: string }[] = [
   { v: 0, label: '未踏', short: '未踏' },
@@ -58,6 +58,20 @@ export function prefStats(data: PrefSpots[], spots: SpotRecord[], prefs: PrefRec
   }
   return out
 }
+
+/** 旅行のあとの記録を付ける画面の1か所。former は、今の案に無い、前の記録にだけある所（went は行ったと付けてあった所、memo は行っていないがメモのある所） */
+export type RecordItem = TripLogItem & { stop?: Stop; former?: 'went' | 'memo' }
+/** 記録を付ける画面に出す所。今の案の所に、前の記録を重ねる。記録したあとで別の案を採用したり所を外したりしても、行った所とメモは消さず、後ろに足す */
+export function recordItems(plan: Plan, log: TripLog | undefined): RecordItem[] {
+  const rest = [...(log?.items ?? [])]
+  const now = plan.days.flatMap((d, day) => [...d.stops, ...(d.lodging ? [d.lodging] : [])].map((stop): RecordItem => {
+    const k = rest.findIndex(i => i.placeId === stop.placeId && i.day === day), old = k < 0 ? undefined : rest.splice(k, 1)[0]
+    return { placeId: stop.placeId, kind: stop.kind, day, visited: old?.visited ?? false, memo: old?.memo, pref: old?.pref, spot: old?.spot, stop }
+  }))
+  return [...now, ...rest.filter(i => i.visited || i.memo).sort((a, b) => a.day - b.day).map((i): RecordItem => ({ ...i, former: i.visited ? 'went' : 'memo' }))]
+}
+/** 保存する所。今の案に無い所は、使う人がチェックを外したときだけ記録から外す */
+export const keptItems = (items: RecordItem[]) => items.filter(x => x.former !== 'went' || x.visited)
 
 /** 旅行の記録で行った所と一致した名所。autoDates は、前の記録から自動で付けた日付。was は、前の記録で同じ日程のこの場所に行った日 */
 export interface SpotHit { id: string; pref: number; date: string; memo?: string; autoDates?: string[]; was?: string }
@@ -169,13 +183,13 @@ type Place = { name: string; location: LatLng } | null
 /**
  * 旅行の記録を保存するときの、書く記録（out）と名所の印（marks）。left は、行ったかどうかを確かめられずにそのまま残した印。
  * oldDates は、日付が、前の記録で行った名前の分からない場所の日と同じで、自動の日付か手で直した日付か分からずに残した印。
- * Google から取る（live.fetch。費用がかかる）のは、今回チェックの付いた場所だけ。前の記録やほかの旅行の場所は、手元にある情報（live.known）だけで判断する
+ * Google から取る（live.fetch。費用がかかる）のは、今の案の、今回チェックの付いた場所だけ。前の記録（今の案に無い所も）やほかの旅行の場所は、手元にある情報（live.known）だけで判断する
  */
-export async function tripMarks<T extends TripLogItem>(tripId: string, items: T[], dateOf: (x: T) => string, coord: (x: T) => LatLng | null, recs: SpotRecord[], logs: TripLog[], data: PrefSpots[],
+export async function tripMarks<T extends TripLogItem & Pick<RecordItem, 'former'>>(tripId: string, items: T[], dateOf: (x: T) => string, coord: (x: T) => LatLng | null, recs: SpotRecord[], logs: TripLog[], data: PrefSpots[],
   getPref: (lat: number, lng: number) => Promise<number | undefined>, live: { fetch: (id: string) => Promise<Place>; known: (id: string) => Promise<Place> }) {
   const getName: GetName = async id => (await live.known(id))?.name
   const { out, hits, seen } = await tripHits(tripId, items, dateOf, recs, logs.find(l => l.tripId === tripId), data, async x => {
-    const p = await live.fetch(x.placeId)
+    const p = await (x.former ? live.known : live.fetch)(x.placeId)
     return { name: p?.name, coord: p?.location ?? coord(x) }
   }, getPref, getName)
   const keep = await otherTrips(tripId, recs, hits, logs, data, getName, seen, async id => { const c = (await live.known(id))?.location; return c && getPref(c.lat, c.lng) })

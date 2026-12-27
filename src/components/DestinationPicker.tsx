@@ -1,7 +1,8 @@
 /// <reference types="google.maps" />
 import { useEffect, useRef, useState } from 'react'
-import { getSettings, listAreas, newId, saveArea } from '../db'
+import { getSettings, listAreas, listPresets, listTrips, newId, saveArea } from '../db'
 import { gsiGeocode, placesLocate, request } from '../api/clients'
+import { areaUsed } from '../lib/draft'
 import { isEnter } from '../lib/key'
 import type { LatLng, MapArea } from '../types'
 import { loadGoogleMaps, mapsAuthError } from './Maps'
@@ -17,7 +18,7 @@ async function nameOf(p: LatLng): Promise<string> {
 }
 
 /** 行き先を地図で選ぶ。タップか地名の入力で追加し、半径は自動（5km）。範囲は保存しておき、次回も使える */
-export default function DestinationPicker({ areaIds, onChange }: { areaIds: string[]; onChange: (ids: string[]) => void }) {
+export default function DestinationPicker({ areaIds, onChange }: { areaIds: string[]; /** swap は、同じ行き先の写しに替えたとき */ onChange: (ids: string[], swap?: { from: string; to: string }) => void }) {
   const div = useRef<HTMLDivElement>(null)
   const map = useRef<google.maps.Map | null>(null)
   const circles = useRef<google.maps.Circle[]>([])
@@ -91,10 +92,23 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
     } catch (e) { setMsg((e as Error).message) } finally { searching.current = false; setBusy(false) }
   }
 
-  async function setRadius(a: MapArea, r: number) { await saveArea({ ...a, radiusKm: r }); setAll(await listAreas()) }
-  async function rename(a: MapArea) { const n = prompt('行き先の名前（候補を探すときの地名に使います）', a.name); if (n) { await saveArea({ ...a, name: n }); setAll(await listAreas()) } }
+  const editing = useRef(false)
+  /** 半径・名前を変える。前の旅行や「よく使う条件」も使っている行き先なら、写しを作ってそちらを変える（前の旅行の範囲まで変わらないように） */
+  async function edit(a: MapArea, patch: Partial<MapArea>) {
+    if (editing.current) return // 続けて押したときに、写しを2つ作らない
+    editing.current = true
+    try {
+      const copy = areaUsed(a.id, await listTrips(), await listPresets()), n = { ...a, ...patch, ...(copy ? { id: newId(), createdAt: new Date().toISOString() } : {}) }
+      await saveArea(n)
+      setAll(await listAreas())
+      if (copy) onChange(idsRef.current.map(x => (x === a.id ? n.id : x)), { from: a.id, to: n.id })
+    } finally { editing.current = false }
+  }
+  async function rename(a: MapArea) { const n = prompt('行き先の名前（候補を探すときの地名に使います）', a.name); if (n && n !== a.name) await edit(a, { name: n }) }
 
-  const recent = all.filter(a => !areaIds.includes(a.id)).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 6)
+  // 写しがあると同じ行き先が並ぶので、新しい方だけを出す
+  const same = (x: MapArea, y: MapArea) => x.name === y.name && x.center.lat === y.center.lat && x.center.lng === y.center.lng
+  const recent = all.filter(a => !chosen.some(x => x.id === a.id || same(x, a))).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).filter((a, i, xs) => xs.findIndex(x => same(x, a)) === i).slice(0, 6)
 
   return <div>
     <div className="row">
@@ -109,7 +123,7 @@ export default function DestinationPicker({ areaIds, onChange }: { areaIds: stri
     {chosen.length > 0 && <ul className="list">
       {chosen.map(a => <li key={a.id} className="dest">
         <button className="link" onClick={() => rename(a)}>{a.name}</button>
-        <span className="radius">{RADII.map(r => <button key={r} className={`chipbtn small ${a.radiusKm === r ? 'on' : ''}`} onClick={() => setRadius(a, r)}>{r}km</button>)}</span>
+        <span className="radius">{RADII.map(r => <button key={r} className={`chipbtn small ${a.radiusKm === r ? 'on' : ''}`} onClick={() => { if (r !== a.radiusKm) edit(a, { radiusKm: r }) }}>{r}km</button>)}</span>
         <button className="ghost" onClick={() => onChange(areaIds.filter(x => x !== a.id))}>外す</button>
       </li>)}
     </ul>}
