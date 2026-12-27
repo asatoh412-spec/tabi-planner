@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { deleteSpotRec, exportRecords, importRecords, listPrefRecs, listSpotRecs, listTripLogs, listTrips, newId, savePrefRec, saveSpotRec, saveTripRecord } from '../db'
 import { MAP_VIEWBOX, PREF_PATHS } from '../data/japanMap'
-import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, keptItems, listName, loadSpots, mergeSpots, prefOf, prefStats, rateColor, recordItems, tripMarks, type PrefStat, type RecordItem } from '../lib/records'
+import { LEVELS, LEVEL_COLORS, LEVEL_POINTS, RATE_STEPS, keptItems, listName, loadSpots, prefOf, prefStats, rateColor, recordItems, tripMarks, type PrefStat, type RecordItem } from '../lib/records'
 import { canLeave, useUnsaved } from '../lib/leave'
 import { fetchLive, known, learnWords, peek, useLive, wordOf } from '../lib/live'
 import { coordOf } from '../lib/schedule'
@@ -203,8 +203,7 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
   const [msg, setMsg] = useState('')
   const [saved, setSaved] = useState(false)
   // 保存していない変更があるか。保存している間は、保存中の内容から変えた分だけを数える
-  const sign = (xs: RecordItem[]) => JSON.stringify([xs.map(x => [x.visited, x.memo || '']), memo, [...extra].sort((a, b) => a.code - b.code).map(e => [e.code, e.level])])
-  const now = sign(items)
+  const now = JSON.stringify([items.map(x => [x.visited, x.memo || '']), memo, [...extra].sort((a, b) => a.code - b.code).map(e => [e.code, e.level])])
   const [stored, setStored] = useState(now)
   const [saving, setSaving] = useState('')
   useUnsaved(now !== stored && now !== saving, now !== stored)
@@ -212,15 +211,6 @@ function TripRecorder({ trip, data, log, logs, recs, onBack, onSaved }: { trip: 
   cur.current = now
   const shown = useRef(true)
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
-  // 今の案の名前が分かったら（下の一覧が取りに行った分を待つだけ）、場所の番号が違う同じ名所をまとめる。まとめただけでは「保存していない変更」にしない
-  const merge = useRef<(names: Map<string, string | undefined>) => void>(() => {})
-  merge.current = names => { const next = mergeSpots(items, data, x => names.get(x.placeId)); if (next !== items) { setItems(next); if (now === stored) setStored(sign(next)) } }
-  useEffect(() => {
-    if (!items.some(x => x.former && x.spot)) return
-    let off = false
-    Promise.all(items.filter(x => !x.former).map(async x => [x.placeId, (await known(x.placeId).catch(() => null))?.name ?? x.stop?.official?.name] as const)).then(ns => { if (!off) merge.current(new Map(ns)) })
-    return () => { off = true }
-  }, [])
   const upd = (i: number, patch: Partial<TripLogItem>) => setItems(items.map((x, j) => (j === i ? { ...x, ...patch } : x)))
 
   async function save() {

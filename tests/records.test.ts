@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { bestSpot, matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, recordItems, keptItems, mergeSpots, type RecordItem, type Seen } from '../src/lib/records'
+import { bestSpot, matchSpot, prefStats, rateColor, spotMarks, otherTrips, autoDates, tripHits, tripMarks, listName, nextTrip, recordItems, keptItems, type RecordItem, type Seen } from '../src/lib/records'
 import spots from '../src/data/spots.json'
 import type { PrefSpots, SpotRecord, TripLog, Wish } from '../src/types'
 import { conditions, day, plan, stop } from './helpers'
@@ -257,14 +257,14 @@ test('記録のあとで別の日に移った所：1行にまとめて、記録�
   // 宿に泊まった記録を、同じ場所に寄るだけの行に付けない
   assert.deepEqual(of(days([stop('h')]), [it('h', 1, { kind: 'lodging' })]).map(x => [x[3], x[5]]), [[false, undefined], [true, 'went']])
 })
-test('場所の番号が違っても、同じ名所なら1行にまとめる（宿は除く）', () => {
-  const it = (placeId: string, x: Partial<TripLog['items'][0]> = {}) => ({ placeId, kind: 'sight' as const, day: 1, visited: true, pref: 2, spot: '2:弘前城', memo: '雪', ...x })
-  const p = plan([day('2026-12-10', [stop('new'), stop('other')], { lodging: stop('inn', 0, { kind: 'lodging' }) })]), names: Record<string, string> = { new: '弘前城', other: '岩木山', inn: '弘前城' }
-  const go = (items: TripLog['items'], n: (x: RecordItem) => string | undefined = x => names[x.placeId]) => { const a = recordItems(p, log({ items })); return mergeSpots(a, data, n).map(x => [x.placeId, x.day, x.visited, x.memo, x.former]) }
-  const rest = [['other', 0, false, undefined, undefined], ['inn', 0, false, undefined, undefined]]
-  assert.deepEqual(go([it('old')]), [['new', 1, true, '雪', undefined], ...rest])
-  assert.equal(go([it('old'), it('new', { memo: undefined, spot: null })]).length, 4) // 両方に行った記録は、減らさない
-  assert.equal(go([it('old', { kind: 'lodging' })]).length, 4)
-  assert.equal(go([it('old')], () => undefined).length, 4) // 名前が分からない間は、まとめない
-  const a = recordItems(p, undefined); assert.equal(mergeSpots(a, data, x => names[x.placeId]), a)
+test('記録のまとめで、別の記録に置き換えない：泊まった宿と、同じ場所での食事・番号の違う同じ名所の中の場所', () => {
+  const h = (kind: 'lodging' | 'meal', visited: boolean, memo?: string) => ({ placeId: 'h', kind, day: 0, visited, memo })
+  const p = plan([day('2026-12-10', [stop('h', 0, { kind: 'meal' })], { lodging: stop('h', 0, { kind: 'lodging' }) })])
+  const of = (items: TripLog['items']) => recordItems(p, log({ items })).map(x => [x.kind, x.visited, x.memo, x.former])
+  assert.deepEqual(of([h('lodging', true, '良い宿')]), [['meal', false, undefined, undefined], ['lodging', true, '良い宿', undefined]])
+  assert.deepEqual(of([h('meal', false), h('lodging', true, '良い宿')]), [['meal', false, undefined, undefined], ['lodging', true, '良い宿', undefined]])
+  assert.deepEqual(of([h('meal', false, '次こそ'), h('lodging', true)]), [['meal', false, '次こそ', undefined], ['lodging', true, undefined, undefined]])
+  // 二月堂の記録は、今の案が大仏殿だけでも、二月堂のまま残る
+  const a = recordItems(plan([day('2026-12-10', [stop('大仏殿')])]), log({ items: [{ placeId: '二月堂', kind: 'sight', day: 0, visited: true, memo: '夕日', spot: '29:東大寺' }] }))
+  assert.deepEqual(a.map(x => [x.placeId, x.visited, x.memo, x.former]), [['大仏殿', false, undefined, undefined], ['二月堂', true, '夕日', 'went']])
 })
