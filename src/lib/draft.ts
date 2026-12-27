@@ -10,11 +10,12 @@ export function liveAngles(c: Pick<Conditions, 'angles' | 'wishes'>): string[] {
 /** 設定の「いつもの条件」から入る欄 */
 export const USUAL = ['home', 'startBasis', 'endBasis', 'mode', 'plane', 'pace', 'adults'] as const
 export type UsualKey = (typeof USUAL)[number]
-/** まだ触っていない欄（keys）だけに、設定の「いつもの条件」を入れる。時刻の基準が替わるときは、時刻もその基準のいつもの時刻にする（時刻を自分で決めたら、基準も触ったものとして数える） */
-export function fillUsual(c: Conditions, st: Settings, keys: readonly UsualKey[]): Conditions {
+/** まだ触っていない欄（keys）だけに、設定の「いつもの条件」を入れる。時刻の基準が替わるときは、時刻もその基準のいつもの時刻にする（時刻を自分で決めたら、基準も触ったものとして数える）。
+ * late は、開いたあとで設定を変えて戻ったとき。玄関口の基準を家の基準には変えない（作るときに、家からの所要時間を調べる分だけ取得が増えるため。画面のボタンで選ぶ） */
+export function fillUsual(c: Conditions, st: Settings, keys: readonly UsualKey[], late = false): Conditions {
   const basis = st.home && (st.homeTravelBasis ?? true) ? 'home' as const : 'gateway' as const
   const usual = { home: st.home || null, startBasis: basis, endBasis: basis, mode: st.defaultMode ?? null, plane: st.defaultPlane ?? false, pace: st.defaultPace ?? null, adults: st.defaultAdults ?? null }
-  const p: Partial<Conditions> = Object.fromEntries(keys.filter(k => c[k] !== usual[k]).map(k => [k, usual[k]]))
+  const p: Partial<Conditions> = Object.fromEntries(keys.filter(k => c[k] !== usual[k] && !(late && basis === 'home' && k.endsWith('Basis'))).map(k => [k, usual[k]]))
   if (!Object.keys(p).length) return c
   if (p.startBasis && c.start) p.start = `${c.start.slice(0, 10)}T${basis === 'home' ? st.leaveTime || '07:00' : '10:00'}`
   if (p.endBasis && c.end) p.end = `${c.end.slice(0, 10)}T${basis === 'home' ? st.returnTime || '21:00' : '17:00'}`
@@ -28,6 +29,31 @@ export function gateState(c: Pick<Conditions, 'origin' | 'originAuto' | 'areaIds
   if (!gateFor || !c.areaIds.length || gateFor === c.areaIds[0]) return 'ok'
   return c.originAuto ? 'old' : 'ask'
 }
+/** 玄関口を自動で選んだときの条件（最初の行き先・自宅・飛行機） */
+export const gateKey = (c: Pick<Conditions, 'areaIds' | 'home' | 'plane'>) => `${c.areaIds[0] ?? ''}|${c.home ?? ''}|${c.plane ? 1 : 0}`
+/** 消した玄関口（元の行き先に戻したときに、探し直さずに使う） */
+export type GateWas = Pick<Conditions, 'origin' | 'originAutoFor' | 'homeTravelEst' | 'homeTravelSource'> & { car: boolean }
+/**
+ * 玄関口をどうするか。search だけが有料の検索をする。
+ * asked＝ボタンで選び直す。mine＝この画面で自宅か飛行機を変えた。miss＝探したが無かった行き先。was＝消した玄関口。
+ * 設定を変えて戻っただけ（mine でない）なら、決まっている玄関口も、選べなかった行き先も、探し直さない（本人がボタンを押したときだけ）
+ */
+export function gateNext(c: Conditions, gateFor: string | undefined, o: { asked?: boolean; mine?: boolean; miss?: string; was?: GateWas }): 'keep' | 'back' | 'missed' | 'search' {
+  if (o.asked) return 'search'
+  const key = gateKey(c), id = c.areaIds[0]
+  if (c.origin) return !c.originAuto || c.originAutoFor === key || (!!c.originAutoFor && gateFor === id && !o.mine) ? 'keep' : 'search'
+  if (o.was?.originAutoFor?.split('|')[0] === id && (o.was.originAutoFor === key || !o.mine)) return 'back'
+  return o.miss === id && !o.mine ? 'missed' : 'search'
+}
+/** 自動で選んだときから、自宅か飛行機が変わったか（行き先は同じ） */
+export function gateMoved(c: Conditions): '' | 'home' | 'plane' {
+  const key = gateKey(c), old = c.originAutoFor
+  if (!c.origin || !c.originAuto || !old || old === key || old.split('|')[0] !== c.areaIds[0]) return ''
+  return old.slice(0, -2) === key.slice(0, -2) ? 'plane' : 'home'
+}
+/** 「プランを作る」を押せるか。前の行き先の玄関口が残っている間は止める。玄関口が空なら、家を基準にするときだけ、片道の分数が要る（近くに駅の無い行き先・車の旅行） */
+export const gateReady = (c: Conditions, gate: ReturnType<typeof gateState>) => gate === 'ok' || (gate === 'none' && (!!c.homeTravelMin || (c.startBasis !== 'home' && c.endBasis !== 'home')))
+
 /** 開いた条件の玄関口を決めたときの、最初の行き先。自動で選んだものは、選んだときの印から分かる */
 export const gateOf = (c: Conditions): string | undefined => (!c.origin ? undefined : c.originAuto && c.originAutoFor ? c.originAutoFor.split('|')[0] : c.areaIds[0])
 

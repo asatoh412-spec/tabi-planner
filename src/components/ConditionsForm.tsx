@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import DestinationPicker from './DestinationPicker'
 import { deletePreset, getSettings, listAreas, listPresets, newId, savePreset } from '../db'
 import { gsiGeocode, placesLocate } from '../api/clients'
-import { USUAL, fillUsual, gateOf, gateState, liveAngles, type UsualKey } from '../lib/draft'
+import { USUAL, fillUsual, gateKey, gateMoved, gateNext, gateOf, gateReady, gateState, liveAngles, type GateWas, type UsualKey } from '../lib/draft'
 import { autoGateway, distanceKm } from '../lib/geo'
 import { timeProblem } from '../lib/generate'
 import { isEnter } from '../lib/key'
@@ -20,7 +20,7 @@ interface OriginCand { title: string; sub: string; coord: { lat: number; lng: nu
 export interface StartRequest { name: string; conditions: Conditions; withEvents: boolean }
 
 /** 入力中の控え。wish は、欄に打って、まだ追加していない希望。from は、旅行から開いたときの、その旅行の条件（lib/draft.ts の chosen） */
-export type Draft = StartRequest & { from?: string; wish?: { text: string; priority: Priority }; /** 出発日を消している間の、元の出発日と泊数（読み込み直しても、選び直したときに泊数を保つため） */ held?: Held; /** まだ触っていない「いつもの条件」の欄（新しい旅行だけ）。設定を変えて戻ったときに入れ直す */ usual?: UsualKey[]; /** 玄関口を決めたときの、最初の行き先 */ gateFor?: string }
+export type Draft = StartRequest & { from?: string; wish?: { text: string; priority: Priority }; /** 出発日を消している間の、元の出発日と泊数（読み込み直しても、選び直したときに泊数を保つため） */ held?: Held; /** まだ触っていない「いつもの条件」の欄（新しい旅行だけ）。設定を変えて戻ったときに入れ直す */ usual?: UsualKey[]; /** 玄関口を決めたときの、最初の行き先 */ gateFor?: string; /** 玄関口を探したが無かった行き先（戻るたびに探し直さない） */ gateMiss?: string; /** 消した玄関口 */ gateWas?: GateWas }
 
 const sameText = (a: string, b: string) => a.normalize('NFKC') === b.normalize('NFKC')
 
@@ -39,17 +39,19 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
   const [withEvents, setWithEvents] = useState(initial?.withEvents ?? true)
   const [usual, setUsual] = useState<UsualKey[]>(() => (initial ? initial.usual ?? [] : [...USUAL]))
   const [gateFor, setGateFor] = useState(() => initial?.gateFor ?? gateOf(c))
-  useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(initial?.from ? { from: initial.from } : {}), ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}), ...(held && !c.start ? { held } : {}), ...(usual.length ? { usual } : {}), ...(gateFor ? { gateFor } : {}) }) }, [name, c, withEvents, wishText, wishPri, held, usual, gateFor])
+  const [gateMiss, setGateMiss] = useState(initial?.gateMiss ?? '')
+  const [gateWas, setGateWas] = useState(initial?.gateWas)
+  useEffect(() => { onDraft?.({ name, conditions: c, withEvents, ...(initial?.from ? { from: initial.from } : {}), ...(wishText.trim() ? { wish: { text: wishText, priority: wishPri } } : {}), ...(held && !c.start ? { held } : {}), ...(usual.length ? { usual } : {}), ...(gateFor ? { gateFor } : {}), ...(gateMiss ? { gateMiss } : {}), ...(gateWas ? { gateWas } : {}) }) }, [name, c, withEvents, wishText, wishPri, held, usual, gateFor, gateMiss, gateWas])
 
   // 新しい旅行では「いつもの条件」（設定タブ）を初期値として入れる。先に条件の画面を開いてから設定を決めて戻ったときも、まだ触っていない欄には入れる
   const untouched = useRef(usual)
   untouched.current = usual
-  useEffect(() => { if (usual.length) getSettings().then(st => setC(x => fillUsual(x, st, untouched.current))) }, [])
+  useEffect(() => { if (usual.length) getSettings().then(st => setC(x => fillUsual(x, st, untouched.current, !!initial))) }, [])
   useEffect(() => { listAreas().then(setAreas) }, [c.areaIds.join(',')])
   useEffect(() => { listAreas().then(a => { setAreas(a); if (!c.areaIds.length && a.length === 1) setC(x => ({ ...x, areaIds: [a[0].id] })) }); listPresets().then(setPresets) }, [])
 
   const touch = (...keys: UsualKey[]) => setUsual(ks => (ks.some(k => keys.includes(k)) ? ks.filter(k => !keys.includes(k)) : ks))
-  const upd = (p: Partial<Conditions>) => { touch(...USUAL.filter(k => k in p)); setC(x => ({ ...x, ...p })) }
+  const upd = (p: Partial<Conditions>) => { if ('home' in p || 'plane' in p) mine.current = true; touch(...USUAL.filter(k => k in p)); setC(x => ({ ...x, ...p })) }
   const str = (v: string) => (v.trim() ? v : null)
 
   const [originCands, setOriginCands] = useState<OriginCand[]>([])
@@ -97,52 +99,67 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
   // 行き先が決まったら、玄関口（近くの駅）を自動で選ぶ。手で選んだ玄関口は変えず、行き先が変わったら確かめる。
   // 前の行き先のために自動で選んだものは、選び直せなければ消す（残すと、違う駅から始まる案を作り、費用がかかる）
   const gate = gateState(c, gateFor)
-  const [gwMiss, setGwMiss] = useState(false) // 探したが、選べなかった
+  const [gwMiss, setGwMiss] = useState<'' | 'miss' | 'off'>('') // 探したが選べなかった／圏外で探せなかった
   const [gwTry, setGwTry] = useState(0)
-  const dropped = useRef(new Map<string, Pick<Conditions, 'origin' | 'homeTravelEst' | 'homeTravelSource'> & { car: boolean }>()) // 消した玄関口。元の行き先に戻したら、探し直さずに使う
-  const cutOff = useRef(false) // 圏外で選べなかった。つながったら選び直す
+  const asked = useRef(false) // ボタンで選び直す
+  const mine = useRef(false) // この画面で自宅か飛行機を変えた
+  const cutOff = useRef<{ asked: boolean } | null>(null) // 圏外で、1回も探せなかった。つながったら、その1回分だけ探す
+  const search = () => { asked.current = true; setGwTry(n => n + 1) }
   useEffect(() => {
-    const f = () => { if (cutOff.current) { cutOff.current = false; setGwTry(n => n + 1) } }
+    const f = () => { const x = cutOff.current; if (x) { cutOff.current = null; asked.current = x.asked; setGwTry(n => n + 1) } }
     addEventListener('online', f)
     return () => removeEventListener('online', f)
   }, [])
   useEffect(() => {
     const first = areas.find(a => a.id === c.areaIds[0])
-    if (!first || (c.origin && !c.originAuto)) return
-    const key = `${first.id}|${c.home ?? ''}|${c.plane ? 1 : 0}`
-    if (c.origin && c.originAuto && c.originAutoFor === key) return
-    const k = dropped.current.get(key)
-    if (!c.origin && k) {
-      const { car, ...old } = k
-      setGateFor(first.id); setGwMiss(false)
-      setC(x => ({ ...x, ...old, ...(car !== (x.mode === 'car') ? { homeTravelEst: null, homeTravelSource: null } : {}), originAuto: true, originAutoFor: key }))
-      return
-    }
-    let stale = false
-    setGwBusy(true); setGwMiss(false); cutOff.current = false
-    const miss = () => {
-      if (stale) return
-      setGwMiss(true); cutOff.current = !navigator.onLine
-      if (gateFor === first.id) return // 行き先は同じ（自宅などを変えただけ）なら、今の玄関口のまま
-      const was = c.origin?.label
-      setOriginQ(q => (q === was ? '' : q))
-      if (c.origin && c.originAutoFor) dropped.current.set(c.originAutoFor, { origin: c.origin, homeTravelEst: c.homeTravelEst, homeTravelSource: c.homeTravelSource, car: c.mode === 'car' })
-      setC(x => (!x.origin || !x.originAuto ? x : { ...x, origin: null, originAutoFor: undefined, homeTravelEst: null, homeTravelSource: null }))
-    }
-    const timer = setTimeout(() => getSettings().then(st => autoGateway(st, first, { home: c.home ?? st.home, plane: !!c.plane })).then(o => {
-      if (!o) return miss()
-      if (stale) return
+    if (!first) return
+    const key = gateKey(c), byMe = asked.current
+    asked.current = false; cutOff.current = null
+    const next = gateNext(c, gateFor, { asked: byMe, mine: mine.current, miss: gateMiss, was: gateWas })
+    setGwMiss(next === 'missed' ? 'miss' : '')
+    if (next === 'back') {
+      const { car, ...old } = gateWas!
       setGateFor(first.id)
-      setC(x => (x.origin && !x.originAuto ? x /* 選んでいる間に手で決めたものは変えない */ : { ...x, ...(x.origin?.placeId !== o.placeId ? { homeTravelEst: null, homeTravelSource: null } : {}), origin: o, originAuto: true, originAutoFor: key }))
-    }).catch(miss).finally(() => { if (!stale) setGwBusy(false) }), 1200)
+      setC(x => ({ ...x, ...old, ...(car !== (x.mode === 'car') ? { homeTravelEst: null, homeTravelSource: null } : {}), originAuto: true }))
+    }
+    if (next !== 'search') return
+    let stale = false
+    setGwBusy(true)
+    const timer = setTimeout(async () => {
+      const off = !navigator.onLine
+      const st = await getSettings().catch(() => null)
+      const o = st && await autoGateway(st, first, { home: c.home ?? st.home, plane: !!c.plane }).catch(() => null)
+      if (stale) return
+      setGwBusy(false)
+      if (o) {
+        setGateFor(first.id); setGateMiss('')
+        setC(x => (x.origin && !x.originAuto && x.origin !== c.origin ? x /* 選んでいる間に手で決めたものは変えない */ : { ...x, ...(x.origin?.placeId !== o.placeId ? { homeTravelEst: null, homeTravelSource: null } : {}), origin: o, originAuto: true, originAutoFor: key }))
+        return
+      }
+      // 探している途中で切れたときは、もう数えられているかもしれないので、自動では探し直さない
+      if (off && !navigator.onLine) cutOff.current = { asked: byMe }
+      else if (navigator.onLine && st?.googleKey) setGateMiss(first.id)
+      setGwMiss(cutOff.current ? 'off' : 'miss')
+      if (!c.origin || !c.originAuto || gateFor === first.id) return // 行き先は同じ（自宅などを変えただけ）か、自分で選んだものなら、今の玄関口のまま
+      const was = c.origin.label
+      setOriginQ(q => (q === was ? '' : q))
+      if (c.originAutoFor) setGateWas({ origin: c.origin, originAutoFor: c.originAutoFor, homeTravelEst: c.homeTravelEst, homeTravelSource: c.homeTravelSource, car: c.mode === 'car' })
+      setC(x => (!x.origin || !x.originAuto ? x : { ...x, origin: null, originAutoFor: undefined, homeTravelEst: null, homeTravelSource: null }))
+    }, 1200)
     return () => { stale = true; clearTimeout(timer); setGwBusy(false) }
   }, [c.areaIds.join(','), areas.length, c.home, c.plane, gwTry])
-  /** 自分で選んだ玄関口をやめて、今の行き先から選び直す */
-  const regate = () => { setOriginQ(''); setOriginMsg(''); upd({ origin: null, originAuto: true, originAutoFor: undefined, homeTravelEst: null, homeTravelSource: null }); setGwTry(n => n + 1) }
-  const gateAsk = gate === 'ask' && <div className="box warn-box">
-    <p role="status">行き先が変わりました。玄関口は、前に自分で選んだ「{c.origin!.label}」のままです。</p>
-    <div className="row wrap"><button onClick={() => setGateFor(c.areaIds[0])}>このまま使う</button><button onClick={regate}>行き先から選び直す</button></div>
-  </div>
+  const gateNew = gateMoved(c), missed = gwMiss && !gwBusy && <p className="err" role="status">{gwMiss === 'off' ? '圏外なので、選び直せませんでした。つながると選び直します。' : '選び直せませんでした（近くに駅が見つからないか、電波が届いていません）。'}</p>
+  const gateAsk = c.origin && (gate === 'ask' ? <div className="box warn-box">
+    <p role="status">行き先が変わりました。玄関口は、前に自分で選んだ「{c.origin.label}」のままです。</p>
+    {missed}
+    <div className="row wrap"><button disabled={gwBusy} onClick={() => { setGwMiss(''); cutOff.current = null; setGateFor(c.areaIds[0]) }}>このまま使う</button><button disabled={gwBusy} onClick={search}>{gwBusy ? '選んでいます…' : '行き先から選び直す'}</button></div>
+  </div> : gate === 'ok' && gateNew && !gwBusy && <div className="box">
+    <p role="status">{gateNew === 'home' ? '自宅が変わりました。' : '「行き帰りに飛行機も使う」が変わりました。'}玄関口は「{c.origin.label}」のままです。このままでも作れます。</p>
+    {missed}
+    <button onClick={search}>玄関口を選び直す</button>
+  </div>)
+  /** 先に条件の画面を開いてから、設定で自宅を決めて戻った。時刻の基準は、押したときだけ家にする */
+  const homeAsk = times.home && c.home && c.startBasis !== 'home' && usual.includes('startBasis') && <p className="note">自宅が入りました。時刻は、玄関口に着く時刻が基準のままです。 <button className="link small" onClick={() => upd({ startBasis: 'home', endBasis: 'home', ...(c.start ? { start: `${c.start.slice(0, 10)}T${times.leave}` } : {}), ...(c.end ? { end: `${c.end.slice(0, 10)}T${times.ret}` } : {}), homeTravelEst: null, homeTravelSource: null })}>家を出る時刻を基準にする</button></p>
 
   // 選び直している間に作ると、前の玄関口（または玄関口なし）で作ってしまう
   const gwWait = gwBusy && (!c.origin || !!c.originAuto)
@@ -228,12 +245,12 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         <h1>どこへ行きますか</h1>
       {presets.length > 0 && <div className="row">
         <span className="note">よく使う条件：</span>
-        {presets.map(p => <span key={p.id} className="chip"><button className="link" onClick={() => { setHeld(heldOf(p.conditions.start, p.conditions.end)); setUsual([]); setGateFor(gateOf(normalizeConditions(p.conditions))); setC({ ...emptyConditions(), ...structuredClone(p.conditions), wishes: [...p.conditions.wishes.filter(w => !wishAdded || !sameText(w.text, wishAdded.text)).map(w => ({ ...w, id: newId() })), ...(wishAdded ? [wishAdded] : []) /* いま知らせた希望は残す */] }); setOriginQ(p.conditions.origin?.label ?? '') }}>{p.name}</button><button className="ghost" aria-label={`「${p.name}」を削除`} onClick={async () => { if (!confirm(`「${p.name}」を、よく使う条件から削除しますか`)) return; await deletePreset(p.id); setPresets(await listPresets()) }}>×</button></span>)}
+        {presets.map(p => <span key={p.id} className="chip"><button className="link" onClick={() => { setHeld(heldOf(p.conditions.start, p.conditions.end)); setUsual([]); mine.current = false; setGateMiss(''); setGateWas(undefined); setGateFor(gateOf(normalizeConditions(p.conditions))); setC({ ...emptyConditions(), ...structuredClone(p.conditions), wishes: [...p.conditions.wishes.filter(w => !wishAdded || !sameText(w.text, wishAdded.text)).map(w => ({ ...w, id: newId() })), ...(wishAdded ? [wishAdded] : []) /* いま知らせた希望は残す */] }); setOriginQ(p.conditions.origin?.label ?? '') }}>{p.name}</button><button className="ghost" aria-label={`「${p.name}」を削除`} onClick={async () => { if (!confirm(`「${p.name}」を、よく使う条件から削除しますか`)) return; await deletePreset(p.id); setPresets(await listPresets()) }}>×</button></span>)}
       </div>}
 
         <DestinationPicker areaIds={c.areaIds} onChange={(ids, swap) => {
           // 同じ行き先の写しに替わっただけなら、玄関口は選び直さない（取得が増える）
-          if (swap) setGateFor(g => (g === swap.from ? swap.to : g))
+          if (swap) { const to = (g?: string) => (g === swap.from ? swap.to : g); setGateFor(to); setGateMiss(g => to(g) ?? ''); setGateWas(w => (w?.originAutoFor?.startsWith(`${swap.from}|`) ? { ...w, originAutoFor: swap.to + w.originAutoFor.slice(swap.from.length) } : w)) }
           setC(x => ({ ...x, areaIds: ids, ...(swap && x.originAutoFor?.startsWith(`${swap.from}|`) ? { originAutoFor: swap.to + x.originAutoFor.slice(swap.from.length) } : {}) }))
         }} />
       {gateAsk}
@@ -248,7 +265,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
       {originCands.some(x => x.source === 'google') && <p className="note">候補の一部の情報：Google Maps</p>}
       </>}
       {!c.origin && gwBusy && <p className="note" role="status">玄関口を、行き先から選んでいます…</p>}
-      {!c.origin && gwMiss && !gwBusy && c.areaIds.length > 0 && <p className="err" role="status">この行き先の玄関口を選べませんでした（近くに駅が見つからないか、電波が届いていません）。上の欄に駅・空港・港などを入れて「設定」を押してください。圏外なら、つながると選び直します。 <button className="link small" onClick={() => setGwTry(n => n + 1)}>もう一度選ぶ</button></p>}
+      {!c.origin && gwMiss && !gwBusy && c.areaIds.length > 0 && <p className="err" role="status">{gwMiss === 'off' ? '圏外なので、玄関口を選べませんでした。つながると選び直します。' : 'この行き先の玄関口を選べませんでした（近くに駅が見つからないか、電波が届いていません）。上の欄に駅・空港・港などを入れて「設定」を押してください。玄関口が無くても、片道の分数を入れれば作れます。'} <button className="link small" onClick={search}>もう一度選ぶ</button></p>}
       {originBusy ? <p className="note" role="status">探しています…</p> : originMsg && <p className="note">{originMsg}</p>}
 
       </>}
@@ -263,6 +280,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
       </div>
       {past && <p className="err" role="status">出発日（{fmtStart}）は過ぎています。{keeps && `上の「出発日」を選び直すと、${keeps}のまま、帰る日も動きます。`}</p>}
       {c.start && !timeDetail && <p className="note">{c.startBasis === 'home' ? `家を出る ${c.start.slice(11, 16)}` : `玄関口に着く ${c.start.slice(11, 16)}`}・{c.end ? (c.endBasis === 'home' ? `家に着く ${c.end.slice(11, 16)}` : `玄関口を出る ${c.end.slice(11, 16)}`) : ''}{usualTime ? '（いつもの時刻）' : ''} <button className="link small" onClick={() => setTimeDetail(true)}>時刻を細かく指定</button></p>}
+      {homeAsk}
       {(timeDetail || !c.start) && <><div className="grid2">
         <div>
           <div className="seg small">
@@ -336,7 +354,14 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         <h1>この内容で作ります</h1>
         {problem && <p className="err">{problem}</p>}
         {gateAsk}
-        {!gwWait && c.areaIds.length > 0 && (gate === 'none' || gate === 'old') && <p className="err" role="status">玄関口（初日に着き、最終日に出る駅・空港など）が決まっていないので、まだ作れません。 <button className="link small" onClick={() => onStep(0)}>「1. 行き先」で決める</button></p>}
+        {!gwWait && c.areaIds.length > 0 && (gate === 'none' || gate === 'old') && (gateReady(c, gate)
+          ? <p className="note" role="status">玄関口が決まっていないので、行き先の範囲の中心から組みます。 <button className="link small" onClick={() => onStep(0)}>玄関口を決める</button></p>
+          : <div className="box warn-box">
+            <p role="status">玄関口（初日に着き、最終日に出る駅・空港など）が決まっていません。 <button className="link small" onClick={() => onStep(0)}>「1. 行き先」で決める</button></p>
+            {gate === 'none' && <><p>近くに駅の無い行き先や車の旅行では、家から行き先までの片道の時間を入れれば作れます。</p>
+              <button onClick={() => { setTimeDetail(true); onStep(1) }}>片道の分数を入れる</button></>}
+          </div>)}
+        {homeAsk}
         {gwWait && <p className="note">玄関口を選び終わると作れます。「1. 行き先」で玄関口を自分で決めれば、待たずに作れます。</p>}
         {(past || redate) && <div className={past ? 'box warn-box' : 'box'}>
           <p role="status">{past ? `出発日（${fmtStart}）は過ぎています。` : `${fmtSpan(c.start, c.end)}${stay !== null ? `・${fmtNights(stay)}` : ''} で作ります。`}</p>
@@ -366,7 +391,7 @@ export default function ConditionsForm({ initial, step, onStep, onStart, onDraft
         {step === 3 && <button onClick={async () => { const n = prompt('この条件の名前'); if (n) { await savePreset({ id: newId(), name: n, conditions: c, savedAt: new Date().toISOString() }); setPresets(await listPresets()) } }}>よく使う条件に保存</button>}
         {step < 3
           ? <button className="primary" disabled={!canNext} onClick={() => onStep(step + 1)}>{step === 0 && !c.areaIds.length ? '行き先を選んでください' : '次へ'}</button>
-          : <button className="primary" disabled={!c.areaIds.length || !!problem || gwWait || gate !== 'ok'} onClick={start}>{gwWait ? '玄関口を選択中…' : 'プランを作る'}</button>}
+          : <button className="primary" disabled={!c.areaIds.length || !!problem || gwWait || !gateReady(c, gate)} onClick={start}>{gwWait ? '玄関口を選択中…' : 'プランを作る'}</button>}
       </div>
     </section>
   )

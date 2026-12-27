@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { USUAL, areaUsed, chosen, draftHasInput, fillUsual, gateOf, gateState, liveAngles } from '../src/lib/draft'
+import { USUAL, areaUsed, chosen, draftHasInput, fillUsual, gateKey, gateMoved, gateNext, gateOf, gateReady, gateState, liveAngles, type GateWas } from '../src/lib/draft'
 import { emptyConditions, type Conditions, type MapArea, type Preset, type Trip } from '../src/types'
 import { conditions, settings } from './helpers'
 
@@ -63,6 +63,31 @@ test('玄関口：行き先が変わったら、自動で選んだものは使�
   assert.equal(gateState(conditions({ origin: null, areaIds: ['b'] }), 'a'), 'none')
   assert.equal(of(conditions({ origin: o, originAuto: true, areaIds: ['a'] }), ['a']), 'ok') // 印の無い、前の版の条件
   assert.equal(of({ ...auto, areaIds: ['b'] }, ['b']), 'old') // 前の版で、違う行き先のまま残った控え
+})
+test('設定を変えて戻ったとき：玄関口を自動で探し直さず、時刻の基準も家に変えない（取得が増える）', () => {
+  const o = { label: '金沢駅', coord: { lat: 36.6, lng: 136.6 } }
+  const a = conditions({ origin: o, originAuto: true, originAutoFor: 'a|中野駅|0', areaIds: ['a'], home: '中野駅', plane: false }), none = { ...a, origin: null, originAutoFor: undefined }
+  assert.equal(gateKey(a), a.originAutoFor)
+  assert.deepEqual([gateNext(a, 'a', {}), gateNext({ ...a, home: '札幌駅' }, 'a', {}), gateNext({ ...a, plane: true }, 'a', {})], ['keep', 'keep', 'keep'])
+  assert.deepEqual([gateMoved(a), gateMoved({ ...a, home: '札幌駅' }), gateMoved({ ...a, plane: true }), gateMoved({ ...a, areaIds: ['b'] }), gateMoved({ ...a, originAuto: false, home: '札幌駅' })], ['', 'home', 'plane', '', ''])
+  // 探すのは、ボタンを押したとき・この画面で自宅を変えたとき・行き先が変わったとき
+  assert.deepEqual([gateNext({ ...a, home: '札幌駅' }, 'a', { asked: true }), gateNext({ ...a, home: '札幌駅' }, 'a', { mine: true }), gateNext({ ...a, areaIds: ['b'] }, 'a', {}), gateNext(none, undefined, {})], ['search', 'search', 'search', 'search'])
+  assert.deepEqual([gateNext({ ...a, originAuto: false, areaIds: ['b'] }, 'a', {}), gateNext({ ...a, originAuto: false, areaIds: ['b'] }, 'a', { asked: true })], ['keep', 'search'])
+  // 探しても無かった行き先は、画面を開き直しても、設定の自宅が変わっても、探し直さない
+  assert.deepEqual([gateNext(none, undefined, { miss: 'a' }), gateNext({ ...none, home: '札幌駅' }, undefined, { miss: 'a' }), gateNext(none, undefined, { miss: 'b' })], ['missed', 'missed', 'search'])
+  // 元の行き先に戻したら、消した玄関口を使う
+  const was: GateWas = { origin: o, originAutoFor: 'a|中野駅|0', homeTravelEst: null, homeTravelSource: null, car: false }
+  assert.deepEqual([gateNext(none, undefined, { was, miss: 'b' }), gateNext({ ...none, home: '札幌駅' }, undefined, { was }), gateNext({ ...none, areaIds: ['b'] }, undefined, { was })], ['back', 'back', 'search'])
+  // 戻ったときに自宅だけ入れて、時刻の基準は変えない（初めて開いたときは、今までどおり家にする）
+  const st = { ...settings, home: '中野駅', homeTravelBasis: true, leaveTime: '06:30' }, f: Conditions = { ...emptyConditions(), start: '2027-02-05T10:00', end: '2027-02-07T17:00' }
+  const late = fillUsual(f, st, USUAL, true)
+  assert.deepEqual([late.home, late.startBasis ?? 'gateway', late.start], ['中野駅', 'gateway', '2027-02-05T10:00'])
+  assert.equal(fillUsual(f, st, USUAL).startBasis, 'home')
+})
+test('玄関口が空でも、片道の分数を入れれば作れる。前の行き先の玄関口が残っている間は作れない', () => {
+  const home = conditions({ origin: null, startBasis: 'home', endBasis: 'home', homeTravelMin: null }), min = { ...home, homeTravelMin: 150 }
+  assert.deepEqual([gateReady(home, 'none'), gateReady(min, 'none'), gateReady({ ...home, startBasis: 'gateway', endBasis: 'gateway' }, 'none')], [false, true, true])
+  assert.deepEqual([gateReady(min, 'old'), gateReady(min, 'ask'), gateReady(home, 'ok')], [false, false, true])
 })
 test('行き先を直すとき：保存してある旅行か「よく使う条件」が使っていれば、写しを作る', () => {
   const t = { conditions: conditions({ areaIds: ['a', 'b'] }) } as unknown as Trip, old = { conditions: { ...conditions(), areaIds: undefined, areaId: 'c' } } as unknown as Preset
