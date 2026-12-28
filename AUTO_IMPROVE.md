@@ -700,6 +700,8 @@
 
 ## 取り込み方（旅行プランナーの会話で auto-improve ブランチを取り込む手順）
 
+> 2026-12-20 から、この手順（Windows のフォルダーから上げる形）は使わない。今の上げ方は HANDOFF.md「2c」。
+
 1. Windows の作業フォルダ（`%USERPROFILE%\source\repos\tabi-planner`）の main が GitHub の main と同じ（`fbbce85` かそれより新しい）ことを確かめる。**フォルダの方が新しい（まだ上げていない改修がある）場合は、先にそれを上げてから**取り込む（古い写しで上書きしないため）。
 2. 変更を見る：`git fetch origin auto-improve` のあと `git log --oneline main..origin/auto-improve` と `git diff main...origin/auto-improve -- src`。
 3. 取り込む：残したい改修のコミットだけを `git cherry-pick <コミット>` する（`AUTO_IMPROVE.md` と HANDOFF.md の追記だけのコミットは、要らなければ取り込まない）。main がこのブランチの元（`fbbce85`）から進んでいて衝突したら、その会話で判断する。
